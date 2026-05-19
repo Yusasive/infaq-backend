@@ -1,0 +1,431 @@
+import {
+  Injectable,
+  ConflictException,
+  UnauthorizedException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import { User } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
+import * as OTPAuth from 'otpauth';
+import * as QRCode from 'qrcode';
+import { v4 as uuidv4 } from 'uuid';
+
+import { PrismaService } from '../../common/services/prisma.service';
+import { RedisService } from '../../common/services/redis.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { hashSHA256, encrypt, decrypt, generateSecureToken } from '../../common/utils/crypto.util';
+import { RegisterDto } from './dto/register.dto';
+import { LoginDto } from './dto/login.dto';
+import { VerifyMfaDto } from './dto/mfa.dto';
+import { ForgotPasswordDto, ResetPasswordDto } from './dto/password.dto';
+import { JwtPayload, UserRole, EmailJobType } from '@infaq/types';
+
+const BCRYPT_ROUNDS = 12;
+const RESET_TOKEN_TTL_SECONDS = 3600; // 1 hour
+const EMAIL_VERIFY_TOKEN_TTL_SECONDS = 86400; // 24 hours
+
+@Injectable()
+export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+    private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
+  ) {}
+
+  // ── Registration ──────────────────────────────────────────────────────────
+
+  async register(dto: RegisterDto): Promise<{ message: string }> {
+    const existing = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    if (existing) throw new ConflictException('Email is already registered');
+
+    const passwordHash = await bcrypt.hash(dto.password, BCRYPT_ROUNDS);
+
+    const user = await this.prisma.user.create({
+      data: {
+        email: dto.email,
+        passwordHash,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        isCampaigner: dto.isCampaigner ?? false,
+      },
+    });
+
+    await this.sendEmailVerification(user);
+
+    return { message: 'Registration successful. Please verify your email.' };
+  }
+
+  // ── Login ─────────────────────────────────────────────────────────────────
+
+  async login(
+    dto: LoginDto,
+    ip: string,
+    res: { cookie: (name: string, value: string, opts: object) => void },
+  ): Promise<
+    { accessToken: string; user: Partial<User> } | { tempToken: string; mfaRequired: true }
+  > {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+
+    if (!user || !user.passwordHash || !(await bcrypt.compare(dto.password, user.passwordHash))) {
+      throw new UnauthorizedException('Invalid email or password');
+    }
+
+    if (user.deletedAt) throw new UnauthorizedException('Account has been deactivated');
+
+    // Email must be verified
+    if (!user.emailVerified) {
+      throw new UnauthorizedException('Please verify your email before logging in');
+    }
+
+    // Admin MFA flow
+    if ((user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) && user.mfaEnabled) {
+      const tempToken = this.jwtService.sign(
+        { sub: user.id, email: user.email, purpose: 'mfa_challenge' },
+        { expiresIn: '5m', secret: this.config.getOrThrow('JWT_SECRET') },
+      );
+      return { tempToken, mfaRequired: true };
+    }
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
+
+    const { accessToken, refreshToken } = await this.issueTokenPair(user);
+    this.setRefreshCookie(res, refreshToken, user.role);
+
+    return {
+      accessToken,
+      user: this.sanitizeUser(user),
+    };
+  }
+
+  // ── MFA Verify ────────────────────────────────────────────────────────────
+
+  async verifyMfa(
+    dto: VerifyMfaDto,
+    res: { cookie: (name: string, value: string, opts: object) => void },
+  ): Promise<{ accessToken: string; user: Partial<User> }> {
+    let payload: { sub: string; purpose: string };
+    try {
+      payload = this.jwtService.verify(dto.tempToken, {
+        secret: this.config.getOrThrow('JWT_SECRET'),
+      });
+    } catch {
+      throw new UnauthorizedException('Invalid or expired MFA challenge');
+    }
+
+    if (payload.purpose !== 'mfa_challenge')
+      throw new UnauthorizedException('Invalid token purpose');
+
+    const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    if (!user || !user.mfaSecret) throw new UnauthorizedException('MFA not configured');
+
+    const decryptedSecret = decrypt(user.mfaSecret, this.config.getOrThrow('ENCRYPTION_KEY'));
+
+    const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(decryptedSecret) });
+    const delta = totp.validate({ token: dto.totpCode, window: 1 });
+
+    if (delta === null) throw new UnauthorizedException('Invalid TOTP code');
+
+    await this.prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
+
+    const { accessToken, refreshToken } = await this.issueTokenPair(user);
+    this.setRefreshCookie(res, refreshToken, user.role);
+
+    return { accessToken, user: this.sanitizeUser(user) };
+  }
+
+  // ── Token Refresh ─────────────────────────────────────────────────────────
+
+  async refreshToken(
+    rawToken: string,
+    res: { cookie: (name: string, value: string, opts: object) => void },
+  ): Promise<{ accessToken: string }> {
+    const tokenHash = hashSHA256(rawToken);
+    const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
+
+    if (!stored || stored.expiresAt < new Date()) {
+      if (stored) {
+        // Reuse of expired token — invalidate all tokens for this user (theft detection)
+        await this.invalidateAllUserTokens(stored.userId);
+      }
+      throw new UnauthorizedException('Invalid or expired refresh token');
+    }
+
+    const user = await this.prisma.user.findUnique({ where: { id: stored.userId } });
+    if (!user) throw new UnauthorizedException('User not found');
+
+    // Rotate: delete old token
+    await this.prisma.refreshToken.delete({ where: { tokenHash } });
+
+    const { accessToken, refreshToken } = await this.issueTokenPair(user);
+    this.setRefreshCookie(res, refreshToken, user.role);
+
+    return { accessToken };
+  }
+
+  // ── Logout ────────────────────────────────────────────────────────────────
+
+  async logout(
+    jwtPayload: JwtPayload,
+    rawRefreshToken: string | undefined,
+    res: { clearCookie: (name: string, opts: object) => void },
+  ): Promise<{ message: string }> {
+    // Blacklist access token JTI
+    const expMs = (jwtPayload.exp ?? 0) - Math.floor(Date.now() / 1000);
+    if (expMs > 0) {
+      await this.redis.setBlacklist(jwtPayload.jti, expMs);
+    }
+
+    // Delete refresh token
+    if (rawRefreshToken) {
+      const hash = hashSHA256(rawRefreshToken);
+      await this.prisma.refreshToken.deleteMany({ where: { tokenHash: hash } }).catch(() => null);
+    }
+
+    res.clearCookie('refresh_token', { httpOnly: true, secure: true, sameSite: 'strict' });
+
+    return { message: 'Logged out successfully' };
+  }
+
+  // ── Forgot Password ───────────────────────────────────────────────────────
+
+  async forgotPassword(dto: ForgotPasswordDto): Promise<{ message: string }> {
+    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+
+    // Always return success to prevent user enumeration
+    const message = 'If that email is registered, a reset link has been sent.';
+    if (!user) return { message };
+
+    const token = generateSecureToken();
+    await this.redis.set(`reset:${token}`, user.id, RESET_TOKEN_TTL_SECONDS);
+
+    await this.notifications.enqueueEmail({
+      type: EmailJobType.PASSWORD_RESET,
+      to: user.email,
+      payload: {
+        name: user.firstName ?? 'User',
+        resetUrl: `${this.config.get('APP_URL')}/reset-password?token=${token}`,
+        expiresInMinutes: 60,
+      },
+    });
+
+    return { message };
+  }
+
+  // ── Reset Password ────────────────────────────────────────────────────────
+
+  async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
+    const userId = await this.redis.get(`reset:${dto.token}`);
+    if (!userId) throw new BadRequestException('Reset token is invalid or has expired');
+
+    const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
+    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    await this.redis.del(`reset:${dto.token}`);
+
+    // Invalidate all existing sessions
+    await this.invalidateAllUserTokens(userId);
+
+    return { message: 'Password reset successfully. Please log in again.' };
+  }
+
+  // ── Email Verification ────────────────────────────────────────────────────
+
+  async verifyEmail(token: string): Promise<{ message: string }> {
+    const userId = await this.redis.get(`verify:${token}`);
+    if (!userId) throw new BadRequestException('Verification link is invalid or has expired');
+
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { emailVerified: new Date() },
+    });
+    await this.redis.del(`verify:${token}`);
+
+    return { message: 'Email verified successfully' };
+  }
+
+  async resendEmailVerification(email: string): Promise<{ message: string }> {
+    const user = await this.prisma.user.findUnique({ where: { email } });
+
+    if (!user) {
+      // Don't reveal if email exists or not for security
+      return {
+        message: 'If that email is registered and unverified, a verification link has been sent.',
+      };
+    }
+
+    if (user.emailVerified) {
+      throw new BadRequestException('Email is already verified');
+    }
+
+    // Check if there's already a pending verification token
+    const existingTokens = await this.redis.getKeys(`verify:*`);
+    for (const key of existingTokens) {
+      const storedUserId = await this.redis.get(key);
+      if (storedUserId === user.id) {
+        // Delete existing token
+        await this.redis.del(key);
+        break;
+      }
+    }
+
+    await this.sendEmailVerification(user);
+    return {
+      message: 'If that email is registered and unverified, a verification link has been sent.',
+    };
+  }
+
+  // ── Admin MFA Setup ───────────────────────────────────────────────────────
+
+  async setupMfa(userId: string): Promise<{ qrCode: string; secret: string }> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+
+    const secret = new OTPAuth.Secret();
+    const totp = new OTPAuth.TOTP({
+      issuer: 'infaq.ng',
+      label: user.email,
+      secret,
+    });
+
+    const encryptedSecret = encrypt(secret.base32, this.config.getOrThrow('ENCRYPTION_KEY'));
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { mfaSecret: encryptedSecret },
+    });
+
+    const qrCode = await QRCode.toDataURL(totp.toString());
+    return { qrCode, secret: secret.base32 };
+  }
+
+  async confirmMfa(userId: string, totpCode: string): Promise<void> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (!user.mfaSecret) throw new BadRequestException('MFA setup not initiated');
+
+    const decryptedSecret = decrypt(user.mfaSecret, this.config.getOrThrow('ENCRYPTION_KEY'));
+    const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(decryptedSecret) });
+    const delta = totp.validate({ token: totpCode, window: 1 });
+
+    if (delta === null)
+      throw new BadRequestException('Invalid TOTP code. Please scan the QR code again.');
+
+    await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabled: true } });
+  }
+
+  // ── Private Helpers ───────────────────────────────────────────────────────
+
+  private async issueTokenPair(user: User): Promise<{ accessToken: string; refreshToken: string }> {
+    const jti = uuidv4();
+    const payload: JwtPayload = {
+      sub: user.id,
+      email: user.email,
+      role: user.role as UserRole,
+      isCampaigner: user.isCampaigner,
+      jti,
+    };
+
+    const accessToken = this.jwtService.sign(payload, {
+      expiresIn: this.config.get('JWT_ACCESS_EXPIRY', '15m'),
+      secret: this.config.getOrThrow('JWT_SECRET'),
+    });
+
+    const rawRefreshToken = generateSecureToken();
+    const tokenHash = hashSHA256(rawRefreshToken);
+    const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
+    const refreshTtl = isAdmin
+      ? 8 * 60 * 60 * 1000 // 8 hours
+      : 7 * 24 * 60 * 60 * 1000; // 7 days
+
+    await this.prisma.refreshToken.create({
+      data: {
+        userId: user.id,
+        tokenHash,
+        expiresAt: new Date(Date.now() + refreshTtl),
+      },
+    });
+
+    return { accessToken, refreshToken: rawRefreshToken };
+  }
+
+  private setRefreshCookie(
+    res: { cookie: (name: string, value: string, opts: object) => void },
+    token: string,
+    role: string,
+  ) {
+    const isAdmin = role === UserRole.ADMIN || role === UserRole.SUPER_ADMIN;
+    const maxAge = isAdmin ? 8 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+
+    res.cookie('refresh_token', token, {
+      httpOnly: true,
+      secure: this.config.get('NODE_ENV') === 'production',
+      sameSite: 'strict',
+      maxAge,
+      path: '/api/v1/auth/refresh',
+    });
+  }
+
+  private async sendEmailVerification(user: User): Promise<void> {
+    const token = generateSecureToken();
+    await this.redis.set(`verify:${token}`, user.id, EMAIL_VERIFY_TOKEN_TTL_SECONDS);
+
+    await this.notifications.enqueueEmail({
+      type: EmailJobType.EMAIL_VERIFICATION,
+      to: user.email,
+      payload: {
+        name: user.firstName ?? 'User',
+        verifyUrl: `${this.config.get('APP_URL')}/verify-email?token=${token}`,
+      },
+    });
+  }
+
+  private async invalidateAllUserTokens(userId: string): Promise<void> {
+    await this.prisma.refreshToken.deleteMany({ where: { userId } });
+  }
+
+  private sanitizeUser(user: User): Partial<User> {
+    const { passwordHash: _passwordHash, mfaSecret: _mfaSecret, ...safe } = user;
+    return safe;
+  }
+
+  // ── Profile ───────────────────────────────────────────────────────────────
+
+  async getMe(userId: string): Promise<Partial<User>> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    return this.sanitizeUser(user);
+  }
+
+  async updateProfile(
+    userId: string,
+    data: { firstName?: string; lastName?: string },
+  ): Promise<Partial<User>> {
+    const user = await this.prisma.user.update({
+      where: { id: userId },
+      data,
+    });
+    return this.sanitizeUser(user);
+  }
+
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ message: string }> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const valid = await bcrypt.compare(currentPassword, user.passwordHash ?? '');
+    if (!valid) throw new UnauthorizedException('Current password is incorrect');
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    await this.invalidateAllUserTokens(userId);
+    return { message: 'Password changed successfully' };
+  }
+}

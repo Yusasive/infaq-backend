@@ -1,0 +1,43 @@
+FROM node:20-alpine AS base
+RUN npm install -g pnpm@9
+WORKDIR /app
+
+# Install dependencies
+FROM base AS deps
+COPY package.json pnpm-workspace.yaml ./
+COPY apps/api/package.json ./apps/api/
+COPY packages/types/package.json ./packages/types/
+COPY packages/validators/package.json ./packages/validators/
+COPY packages/config/package.json ./packages/config/
+RUN pnpm install --frozen-lockfile
+
+# Build
+FROM deps AS builder
+COPY . .
+RUN pnpm --filter @infaq/api prisma:generate
+RUN pnpm --filter @infaq/api build
+
+# Production image
+FROM node:20-alpine AS runner
+RUN npm install -g pnpm@9
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+COPY package.json pnpm-workspace.yaml ./
+COPY apps/api/package.json ./apps/api/
+COPY packages/types/package.json ./packages/types/
+COPY packages/validators/package.json ./packages/validators/
+COPY packages/config/package.json ./packages/config/
+RUN pnpm install --frozen-lockfile --prod
+
+COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/prisma ./apps/api/prisma
+COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+
+WORKDIR /app/apps/api
+
+EXPOSE 3001
+
+# Run migrations then start
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/main"]

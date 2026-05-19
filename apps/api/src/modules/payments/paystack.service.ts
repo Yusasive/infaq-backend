@@ -1,0 +1,228 @@
+import { createHmac } from 'crypto';
+import { Injectable, BadGatewayException, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+
+interface PaystackInitResponse {
+  accessCode: string;
+  authorizationUrl: string;
+  reference: string;
+}
+
+interface PaystackVerifyResponse {
+  status: string;
+  reference: string;
+  amount: number;
+  currency: string;
+  gatewayResponse: string;
+  channel: string;
+  metadata: Record<string, unknown>;
+  customer: { email: string };
+}
+
+interface PaystackPlanResponse {
+  planCode: string;
+}
+
+interface PaystackSubscriptionResponse {
+  subscriptionCode: string;
+}
+
+interface PaystackTransferResponse {
+  transferCode: string;
+  status: string;
+}
+
+interface PaystackBankAccount {
+  accountName: string;
+}
+
+interface PaystackBank {
+  name: string;
+  code: string;
+}
+
+@Injectable()
+export class PaystackService {
+  private readonly logger = new Logger(PaystackService.name);
+  private readonly baseUrl = 'https://api.paystack.co';
+  private readonly secretKey: string;
+
+  constructor(private readonly config: ConfigService) {
+    this.secretKey = this.config.getOrThrow<string>('PAYSTACK_SECRET_KEY');
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<T> {
+    const response = await fetch(`${this.baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      ...(body && { body: JSON.stringify(body) }),
+    });
+
+    const json = (await response.json()) as { status: boolean; message: string; data: T };
+
+    if (!response.ok || !json.status) {
+      this.logger.error(`Paystack API error [${method} ${path}]: ${json.message}`);
+      throw new BadGatewayException(`Paystack error: ${json.message}`);
+    }
+
+    return json.data;
+  }
+
+  async initializeTransaction(params: {
+    email: string;
+    amount: number;
+    reference: string;
+    metadata?: Record<string, unknown>;
+    planCode?: string;
+  }): Promise<PaystackInitResponse> {
+    const data = await this.request<{
+      access_code: string;
+      authorization_url: string;
+      reference: string;
+    }>('POST', '/transaction/initialize', {
+      email: params.email,
+      amount: params.amount,
+      reference: params.reference,
+      metadata: params.metadata ?? {},
+      ...(params.planCode && { plan: params.planCode }),
+    });
+
+    return {
+      accessCode: data.access_code,
+      authorizationUrl: data.authorization_url,
+      reference: data.reference,
+    };
+  }
+
+  async verifyTransaction(reference: string): Promise<PaystackVerifyResponse> {
+    const data = await this.request<{
+      status: string;
+      reference: string;
+      amount: number;
+      currency: string;
+      gateway_response: string;
+      channel: string;
+      metadata: Record<string, unknown>;
+      customer: { email: string };
+    }>('GET', `/transaction/verify/${reference}`);
+
+    return {
+      status: data.status,
+      reference: data.reference,
+      amount: data.amount,
+      currency: data.currency,
+      gatewayResponse: data.gateway_response,
+      channel: data.channel,
+      metadata: data.metadata,
+      customer: data.customer,
+    };
+  }
+
+  async createPlan(params: {
+    name: string;
+    amount: number;
+    interval: 'weekly' | 'monthly';
+  }): Promise<PaystackPlanResponse> {
+    const data = await this.request<{ plan_code: string }>('POST', '/plan', {
+      name: params.name,
+      amount: params.amount,
+      interval: params.interval,
+    });
+    return { planCode: data.plan_code };
+  }
+
+  async createSubscription(params: {
+    customerEmail: string;
+    planCode: string;
+    startDate: string;
+  }): Promise<PaystackSubscriptionResponse> {
+    const data = await this.request<{ subscription_code: string }>('POST', '/subscription', {
+      customer: params.customerEmail,
+      plan: params.planCode,
+      start_date: params.startDate,
+    });
+    return { subscriptionCode: data.subscription_code };
+  }
+
+  async pauseSubscription(subscriptionCode: string): Promise<void> {
+    await this.request('POST', '/subscription/disable', {
+      code: subscriptionCode,
+      token: subscriptionCode,
+    });
+  }
+
+  async resumeSubscription(subscriptionCode: string): Promise<void> {
+    await this.request('POST', '/subscription/enable', {
+      code: subscriptionCode,
+      token: subscriptionCode,
+    });
+  }
+
+  async cancelSubscription(subscriptionCode: string): Promise<void> {
+    await this.pauseSubscription(subscriptionCode);
+  }
+
+  async initiateTransfer(params: {
+    amount: number;
+    reference: string;
+    recipientCode: string;
+    reason: string;
+  }): Promise<PaystackTransferResponse> {
+    const data = await this.request<{ transfer_code: string; status: string }>(
+      'POST',
+      '/transfer',
+      {
+        source: 'balance',
+        amount: params.amount,
+        reference: params.reference,
+        recipient: params.recipientCode,
+        reason: params.reason,
+      },
+    );
+    return { transferCode: data.transfer_code, status: data.status };
+  }
+
+  async createTransferRecipient(params: {
+    accountNumber: string;
+    bankCode: string;
+    name: string;
+  }): Promise<{ recipientCode: string }> {
+    const data = await this.request<{ recipient_code: string }>('POST', '/transferrecipient', {
+      type: 'nuban',
+      name: params.name,
+      account_number: params.accountNumber,
+      bank_code: params.bankCode,
+      currency: 'NGN',
+    });
+    return { recipientCode: data.recipient_code };
+  }
+
+  async resolveAccountNumber(
+    accountNumber: string,
+    bankCode: string,
+  ): Promise<PaystackBankAccount> {
+    const data = await this.request<{ account_name: string }>(
+      'GET',
+      `/bank/resolve?account_number=${accountNumber}&bank_code=${bankCode}`,
+    );
+    return { accountName: data.account_name };
+  }
+
+  async listBanks(): Promise<PaystackBank[]> {
+    const data = await this.request<Array<{ name: string; code: string }>>('GET', '/bank');
+    return data.map((b) => ({ name: b.name, code: b.code }));
+  }
+
+  verifyWebhookSignature(body: string, signature: string): boolean {
+    const webhookSecret = this.config.getOrThrow<string>('PAYSTACK_WEBHOOK_SECRET');
+    const computed = createHmac('sha512', webhookSecret).update(body).digest('hex');
+    return computed === signature;
+  }
+}

@@ -1,0 +1,360 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  DONOR
+  ADMIN
+  SUPER_ADMIN
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_REVIEW
+  UNDER_REVIEW
+  LIVE
+  PAUSED
+  COMPLETED
+  REJECTED
+  ARCHIVED
+}
+
+enum CauseType {
+  HEALTH
+  EDUCATION
+  HUMANITARIAN
+  ORPHAN
+  MASJID
+  EMERGENCY
+  OTHER
+}
+
+enum GivingType {
+  INFAQ
+  SADAQAH
+  ZAKAT_ELIGIBLE
+}
+
+enum RecipientType {
+  CHARITY
+  ORGANISATION
+  INDIVIDUAL
+}
+
+enum UrgencyLevel {
+  NORMAL
+  HIGH
+  EMERGENCY
+}
+
+enum ReviewAction {
+  STARTED
+  APPROVED
+  REJECTED
+  PAUSED
+  RESUMED
+  ARCHIVED
+  COMPLETED
+}
+
+enum DonationStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+  REFUNDED
+}
+
+enum DonorVisibility {
+  PUBLIC_ALL
+  PUBLIC_NAME_ONLY
+  ANONYMOUS
+}
+
+enum PaymentGateway {
+  PAYSTACK
+}
+
+enum RecurringFreq {
+  WEEKLY
+  MONTHLY
+}
+
+enum RecurringStatus {
+  ACTIVE
+  PAUSED
+  CANCELLED
+}
+
+enum WithdrawalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DISBURSED
+  FAILED
+}
+
+// ─── Models ───────────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String?
+  role          UserRole  @default(DONOR)
+  isCampaigner  Boolean   @default(false)
+  firstName     String?
+  lastName      String?
+  emailVerified DateTime?
+  lastLoginAt   DateTime?
+  mfaEnabled    Boolean   @default(false)
+  mfaSecret     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  deletedAt     DateTime?
+
+  donations     Donation[]
+  subscriptions RecurringPlan[]
+  campaignsOwned Campaign[]        @relation("CampaignOwner")
+  reviewLogs    CampaignReviewLog[]
+  refreshTokens RefreshToken[]
+
+  @@index([email])
+  @@index([role])
+  @@index([deletedAt])
+}
+
+model Campaign {
+  id                 String         @id @default(cuid())
+  slug               String         @unique
+  title              String
+  tagline            String
+  story              String
+  shaykhNote         String?
+  status             CampaignStatus @default(DRAFT)
+  causeType          CauseType
+  givingType         GivingType
+  isZakatEligible    Boolean        @default(false)
+  zakatJustification String?
+  goalAmountKobo     BigInt
+  currency           String         @default("NGN")
+  recipientType      RecipientType
+  location           String?
+  urgencyLevel       UrgencyLevel   @default(NORMAL)
+  endDate            DateTime?
+  coverImages        String[]
+  source             String         @default("USER")
+
+  submittedById   String?
+  submittedAt     DateTime?
+
+  reviewStartedAt DateTime?
+  reviewedById    String?
+  reviewedAt      DateTime?
+  rejectionReason String?
+  resubmissionCount Int            @default(0)
+  maxResubmissions  Int            @default(3)
+
+  verifiedAt   DateTime?
+  verifiedById String?
+
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  deletedAt   DateTime?
+
+  donations   Donation[]
+  milestones  CampaignMilestone[]
+  updates     CampaignUpdate[]
+  bankDetails CampaignBankDetail?
+  documents   CampaignDocument[]
+  withdrawals Withdrawal[]
+  reviewLogs  CampaignReviewLog[]
+
+  createdBy   User @relation("CampaignOwner", fields: [createdById], references: [id])
+
+  @@index([status])
+  @@index([causeType])
+  @@index([slug])
+  @@index([createdById])
+  @@index([deletedAt])
+}
+
+model CampaignReviewLog {
+  id              String         @id @default(cuid())
+  campaignId      String
+  actorId         String
+  action          ReviewAction
+  fromStatus      CampaignStatus
+  toStatus        CampaignStatus
+  note            String?
+  rejectionReason String?
+  createdAt       DateTime       @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+  actor    User     @relation(fields: [actorId], references: [id])
+
+  @@index([campaignId])
+  @@index([actorId])
+}
+
+model Donation {
+  id               String          @id @default(cuid())
+  campaignId       String
+  donorId          String?
+  amountKobo       BigInt
+  currency         String          @default("NGN")
+  feeCoveredKobo   BigInt          @default(0)
+  netAmountKobo    BigInt
+  paymentGateway   PaymentGateway
+  gatewayReference String          @unique
+  gatewayChargeId  String?
+  status           DonationStatus  @default(PENDING)
+  donorName        String?
+  donorEmail       String?
+  message          String?
+  visibility       DonorVisibility @default(PUBLIC_ALL)
+  isRecurring      Boolean         @default(false)
+  recurringPlanId  String?
+  receiptSentAt    DateTime?
+  ipAddress        String?
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  campaign Campaign      @relation(fields: [campaignId], references: [id])
+  donor    User?         @relation(fields: [donorId], references: [id])
+  plan     RecurringPlan? @relation(fields: [recurringPlanId], references: [id])
+
+  @@index([campaignId])
+  @@index([donorId])
+  @@index([status])
+  @@index([gatewayReference])
+}
+
+model RecurringPlan {
+  id             String          @id @default(cuid())
+  donorId        String
+  campaignId     String
+  amountKobo     BigInt
+  currency       String          @default("NGN")
+  frequency      RecurringFreq
+  gatewayPlanId  String
+  status         RecurringStatus @default(ACTIVE)
+  nextChargeDate DateTime
+  createdAt      DateTime        @default(now())
+
+  donor     User       @relation(fields: [donorId], references: [id])
+  donations Donation[]
+
+  @@index([donorId])
+  @@index([status])
+}
+
+model Withdrawal {
+  id              String           @id @default(cuid())
+  campaignId      String
+  requestedById   String
+  approvedById    String?
+  amountKobo      BigInt
+  currency        String           @default("NGN")
+  status          WithdrawalStatus @default(PENDING)
+  milestoneId     String?
+  rejectionReason String?
+  disbursedAt     DateTime?
+  transferRef     String?
+  notes           String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  campaign  Campaign             @relation(fields: [campaignId], references: [id])
+  auditLogs WithdrawalAuditLog[]
+
+  @@index([campaignId])
+  @@index([status])
+}
+
+model WithdrawalAuditLog {
+  id             String           @id @default(cuid())
+  withdrawalId   String
+  actorId        String
+  action         String
+  previousStatus WithdrawalStatus
+  newStatus      WithdrawalStatus
+  notes          String?
+  createdAt      DateTime         @default(now())
+
+  withdrawal Withdrawal @relation(fields: [withdrawalId], references: [id])
+
+  @@index([withdrawalId])
+}
+
+model CampaignBankDetail {
+  id            String   @id @default(cuid())
+  campaignId    String   @unique
+  accountNumber String
+  bankCode      String
+  bankName      String
+  accountName   String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+}
+
+model CampaignDocument {
+  id         String   @id @default(cuid())
+  campaignId String
+  url        String
+  publicId   String
+  fileType   String
+  label      String?
+  createdAt  DateTime @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+
+  @@index([campaignId])
+}
+
+model CampaignUpdate {
+  id         String   @id @default(cuid())
+  campaignId String
+  title      String
+  body       String
+  imageUrl   String?
+  postedById String
+  createdAt  DateTime @default(now())
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+
+  @@index([campaignId])
+}
+
+model CampaignMilestone {
+  id         String    @id @default(cuid())
+  campaignId String
+  label      String
+  targetKobo BigInt
+  reachedAt  DateTime?
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+
+  @@index([campaignId])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  userId    String
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([tokenHash])
+}

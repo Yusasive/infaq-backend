@@ -1,0 +1,511 @@
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { Job } from 'bullmq';
+import * as nodemailer from 'nodemailer';
+import { ConfigService } from '@nestjs/config';
+import { EmailJob, EmailJobType } from '@infaq/types';
+import { QUEUE_NAMES } from '../queue.constants';
+
+type TemplateResult = { subject: string; html: string };
+
+@Processor(QUEUE_NAMES.EMAIL)
+export class EmailProcessor extends WorkerHost {
+  private readonly logger = new Logger(EmailProcessor.name);
+  private readonly transporter: nodemailer.Transporter;
+  private readonly from: string;
+
+  constructor(private readonly config: ConfigService) {
+    super();
+    this.from = config.get<string>('EMAIL_FROM', 'noreply@infaq.ng');
+    this.transporter = nodemailer.createTransport({
+      host: config.getOrThrow<string>('SMTP_HOST'),
+      port: config.get<number>('SMTP_PORT', 587),
+      secure: config.get<string>('SMTP_PORT', '587') === '465',
+      auth: {
+        user: config.getOrThrow<string>('SMTP_USER'),
+        pass: config.getOrThrow<string>('SMTP_PASS'),
+      },
+    });
+  }
+
+  async process(job: Job<EmailJob>): Promise<void> {
+    const { type, to, payload } = job.data;
+    this.logger.log(`Processing email job: ${type} → ${to}`);
+
+    try {
+      const { subject, html } = this.renderTemplate(type, payload);
+      await this.transporter.sendMail({ from: this.from, to, subject, html });
+      this.logger.log(`Email sent: ${type} → ${to}`);
+    } catch (err) {
+      this.logger.error(`Failed to send email ${type} → ${to}:`, (err as Error).message);
+      throw err;
+    }
+  }
+
+  // ── Base layout ───────────────────────────────────────────────────────────
+
+  private buildEmail(opts: {
+    heading: string;
+    greeting?: string;
+    paragraphs?: string[];
+    infoRows?: Array<{ label: string; value: string }>;
+    cta?: { label: string; url: string; color?: string };
+    note?: string;
+    isAdmin?: boolean;
+  }): string {
+    const { heading, greeting, paragraphs = [], infoRows = [], cta, note, isAdmin = false } = opts;
+
+    const primaryGreen = '#2D6A4F';
+    const darkGreen = '#1B4332';
+    const mintGreen = '#95D5B2';
+    const lightGreenBg = '#F0FDF4';
+    const lightGreenBorder = '#D1FAE5';
+
+    const primaryAmber = '#B45309';
+    const darkAmber = '#78350F';
+    const lightAmberBg = '#FFFBEB';
+    const lightAmberBorder = '#FDE68A';
+
+    const headerBgStart = isAdmin ? darkAmber : darkGreen;
+    const headerBgEnd = isAdmin ? primaryAmber : primaryGreen;
+    const accentColor = isAdmin ? '#FCD34D' : mintGreen;
+    const ctaColor = cta?.color ?? (isAdmin ? primaryAmber : primaryGreen);
+    const topBorderColor = isAdmin ? primaryAmber : primaryGreen;
+    const infoBg = isAdmin ? lightAmberBg : lightGreenBg;
+    const infoBorder = isAdmin ? lightAmberBorder : lightGreenBorder;
+
+    const adminBadgeHtml = isAdmin
+      ? `<div style="margin-bottom:12px;">
+           <span style="display:inline-block; background:rgba(255,255,255,0.18); color:#FEF3C7; font-size:10px; font-weight:700; letter-spacing:1.2px; text-transform:uppercase; padding:4px 14px; border-radius:100px;">
+             ADMIN NOTIFICATION
+           </span>
+         </div>`
+      : '';
+
+    const greetingHtml = greeting
+      ? `<p style="margin:0 0 18px; font-size:16px; color:#374151; font-weight:500; line-height:1.5;">${greeting}</p>`
+      : '';
+
+    const paragraphsHtml = paragraphs
+      .map(
+        (p) =>
+          `<p style="margin:0 0 16px; font-size:15px; color:#374151; line-height:1.75;">${p}</p>`,
+      )
+      .join('');
+
+    const infoTableHtml =
+      infoRows.length > 0
+        ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation"
+              style="border-radius:12px; overflow:hidden; margin:24px 0; border:1px solid ${infoBorder};">
+            <tr>
+              <td style="background:${infoBg}; padding:4px 0;">
+                ${infoRows
+                  .map(
+                    (row, i) => `
+                  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+                    <tr>
+                      <td style="padding:12px 20px; ${i > 0 ? `border-top:1px solid ${infoBorder};` : ''}">
+                        <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
+                          <tr>
+                            <td style="width:38%; vertical-align:top;">
+                              <span style="font-size:11px; font-weight:700; color:#6B7280; text-transform:uppercase; letter-spacing:0.6px;">${row.label}</span>
+                            </td>
+                            <td style="vertical-align:top; text-align:right;">
+                              <span style="font-size:14px; font-weight:600; color:#111827;">${row.value}</span>
+                            </td>
+                          </tr>
+                        </table>
+                      </td>
+                    </tr>
+                  </table>`,
+                  )
+                  .join('')}
+              </td>
+            </tr>
+          </table>`
+        : '';
+
+    const ctaHtml = cta
+      ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:28px 0 8px;">
+          <tr>
+            <td align="center">
+              <a href="${cta.url}"
+                 style="display:inline-block; background:${ctaColor}; color:#FFFFFF; font-size:15px; font-weight:700; text-decoration:none; padding:15px 40px; border-radius:10px; letter-spacing:0.2px; line-height:1;">
+                ${cta.label}
+              </a>
+            </td>
+          </tr>
+        </table>`
+      : '';
+
+    const noteHtml = note
+      ? `<p style="margin:24px 0 0; font-size:12px; color:#9CA3AF; line-height:1.6; text-align:center;">${note}</p>`
+      : '';
+
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <title>${heading}</title>
+  <!--[if mso]>
+  <noscript>
+    <xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml>
+  </noscript>
+  <![endif]-->
+</head>
+<body style="margin:0; padding:0; background-color:#EFF6EE; font-family:'Segoe UI',Arial,Helvetica,sans-serif; -webkit-font-smoothing:antialiased; mso-line-height-rule:exactly;">
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="background-color:#EFF6EE;">
+    <tr>
+      <td align="center" style="padding:40px 16px;">
+
+        <!-- ── Email card ─────────────────────────────────────── -->
+        <table width="600" cellpadding="0" cellspacing="0" border="0" role="presentation"
+               style="max-width:600px; width:100%;">
+
+          <!-- ── Header ──────────────────────────────────────── -->
+          <tr>
+            <td style="background:linear-gradient(135deg, ${headerBgStart} 0%, ${headerBgEnd} 100%); padding:36px 48px 30px; text-align:center; border-radius:20px 20px 0 0;">
+              ${adminBadgeHtml}
+              <a href="https://infaq.ng" style="text-decoration:none; display:inline-block;">
+                <span style="font-size:32px; font-weight:800; color:#FFFFFF; letter-spacing:-1px;">
+                  infaq<span style="color:${accentColor};">.ng</span>
+                </span>
+              </a>
+              <p style="margin:8px 0 0; font-size:11px; color:rgba(255,255,255,0.6); letter-spacing:1px; text-transform:uppercase; font-weight:500;">
+                Shariah-Compliant Giving
+              </p>
+            </td>
+          </tr>
+
+          <!-- ── Accent bar ────────────────────────────────────── -->
+          <tr>
+            <td style="background:${topBorderColor}; height:4px; font-size:0; line-height:0;">&nbsp;</td>
+          </tr>
+
+          <!-- ── Heading ───────────────────────────────────────── -->
+          <tr>
+            <td style="background:#FFFFFF; padding:36px 48px 0;">
+              <h1 style="margin:0 0 18px; font-size:22px; font-weight:700; color:#111827; line-height:1.3; letter-spacing:-0.3px;">${heading}</h1>
+              ${greetingHtml}
+            </td>
+          </tr>
+
+          <!-- ── Body ─────────────────────────────────────────── -->
+          <tr>
+            <td style="background:#FFFFFF; padding:0 48px;">
+              ${paragraphsHtml}
+              ${infoTableHtml}
+              ${ctaHtml}
+              ${noteHtml}
+            </td>
+          </tr>
+
+          <!-- ── Spacer ────────────────────────────────────────── -->
+          <tr>
+            <td style="background:#FFFFFF; padding:20px 48px 0;">
+              <div style="border-top:1px solid #E5E7EB; font-size:0; line-height:0;">&nbsp;</div>
+            </td>
+          </tr>
+
+          <!-- ── Footer ────────────────────────────────────────── -->
+          <tr>
+            <td style="background:#FFFFFF; padding:20px 48px 32px; border-radius:0 0 20px 20px; text-align:center;">
+              <p style="margin:0 0 6px; font-size:12px; color:#9CA3AF;">
+                &copy; 2025 <strong style="color:#6B7280;">infaq.ng</strong> &middot; Shariah-Compliant Giving Platform
+              </p>
+              <p style="margin:0; font-size:11px; color:#D1D5DB; line-height:1.7;">
+                This email was sent to you as a registered user of infaq.ng.<br>
+                If you received this in error, you may safely disregard it.
+              </p>
+            </td>
+          </tr>
+
+          <!-- ── Bottom gutter ─────────────────────────────────── -->
+          <tr>
+            <td style="padding:24px 0; text-align:center;">
+              <p style="margin:0; font-size:11px; color:#A7B5A7;">
+                infaq.ng &middot; Lagos, Nigeria
+              </p>
+            </td>
+          </tr>
+
+        </table>
+        <!-- ── /Email card ─────────────────────────────────────── -->
+
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  }
+
+  // ── Template router ───────────────────────────────────────────────────────
+
+  private renderTemplate(type: EmailJobType, payload: Record<string, unknown>): TemplateResult {
+    const p = payload as Record<string, string>;
+
+    switch (type) {
+      // ── Account ──────────────────────────────────────────────────────────
+
+      case EmailJobType.EMAIL_VERIFICATION:
+        return {
+          subject: 'Verify your email — infaq.ng',
+          html: this.buildEmail({
+            heading: 'Please verify your email address',
+            greeting: `As-salamu Alaykum, ${p.name}!`,
+            paragraphs: [
+              `Welcome to infaq.ng. To complete your registration and start giving, please confirm your email address by clicking the button below.`,
+              `This verification link is valid for <strong>24 hours</strong>.`,
+            ],
+            cta: { label: 'Verify My Email', url: p.verifyUrl },
+            note: `If you did not create an infaq.ng account, you can safely ignore this email.`,
+          }),
+        };
+
+      case EmailJobType.PASSWORD_RESET:
+        return {
+          subject: 'Reset your password — infaq.ng',
+          html: this.buildEmail({
+            heading: 'Password reset request',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `We received a request to reset the password for your infaq.ng account. Click the button below to choose a new password.`,
+              `This reset link expires in <strong>${p.expiresInMinutes ?? '60'} minutes</strong>. If you didn't request a reset, no action is needed — your password will remain unchanged.`,
+            ],
+            cta: { label: 'Reset My Password', url: p.resetUrl, color: '#DC2626' },
+            note: `For security, this link can only be used once. If it has expired, visit infaq.ng to request a new one.`,
+          }),
+        };
+
+      // ── Donations ─────────────────────────────────────────────────────────
+
+      case EmailJobType.DONATION_RECEIPT:
+        return {
+          subject: `JazakAllahu Khairan — Donation receipt for ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'JazakAllahu Khairan for your generosity',
+            greeting: `As-salamu Alaykum, ${p.donorName ?? 'Generous Donor'}.`,
+            paragraphs: [
+              `Your donation to <strong>${p.campaignTitle}</strong> has been received and confirmed. May Allah accept your sadaqah, grant you barakah, and make it a source of reward in this life and the next. Ameen.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Amount', value: `₦${p.amountFormatted}` },
+              { label: 'Reference', value: p.reference },
+              ...(p.date ? [{ label: 'Date', value: p.date }] : []),
+            ],
+            cta: p.campaignUrl ? { label: 'View Campaign', url: p.campaignUrl } : undefined,
+            note: `Please keep this email as your donation receipt. Reference: <strong>${p.reference}</strong>.`,
+          }),
+        };
+
+      case EmailJobType.RECURRING_CONFIRMED:
+        return {
+          subject: `Recurring donation confirmed — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'Your recurring donation is active',
+            greeting: `As-salamu Alaykum, ${p.donorName ?? 'Generous Donor'}.`,
+            paragraphs: [
+              `JazakAllahu Khairan! Your recurring donation to <strong>${p.campaignTitle}</strong> has been set up successfully. You will be charged automatically on your chosen schedule.`,
+              `You can pause or cancel this plan at any time from your donor dashboard.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Amount', value: `₦${p.amountFormatted}` },
+              { label: 'Frequency', value: p.frequency === 'WEEKLY' ? 'Weekly' : 'Monthly' },
+              ...(p.nextChargeDate ? [{ label: 'Next Charge', value: p.nextChargeDate }] : []),
+            ],
+            cta: p.dashboardUrl
+              ? { label: 'Manage My Recurring Plans', url: p.dashboardUrl }
+              : undefined,
+            note: `May Allah multiply your reward with every charge. Ameen.`,
+          }),
+        };
+
+      case EmailJobType.RECURRING_CHARGE:
+        return {
+          subject: `Recurring donation charged — ₦${p.amountFormatted}`,
+          html: this.buildEmail({
+            heading: 'Recurring donation charged successfully',
+            greeting: `As-salamu Alaykum, ${p.donorName ?? 'Donor'}.`,
+            paragraphs: [
+              `Your recurring donation to <strong>${p.campaignTitle}</strong> has been charged. JazakAllahu Khairan for your continued generosity — may Allah reward you greatly.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Amount Charged', value: `₦${p.amountFormatted}` },
+              { label: 'Reference', value: p.reference },
+              ...(p.date ? [{ label: 'Date', value: p.date }] : []),
+            ],
+            cta: p.dashboardUrl ? { label: 'View My Donations', url: p.dashboardUrl } : undefined,
+            note: `You can manage or cancel this recurring plan from your dashboard at any time.`,
+          }),
+        };
+
+      // ── Campaigns ─────────────────────────────────────────────────────────
+
+      case EmailJobType.CAMPAIGN_SUBMITTED:
+        return {
+          subject: `[Admin] Campaign submitted for review — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'A new campaign is awaiting review',
+            paragraphs: [
+              `A campaigner has submitted a new campaign. Please review it in the admin dashboard and take action as soon as possible.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Submitted by', value: p.submitterEmail },
+              ...(p.submittedAt ? [{ label: 'Submitted at', value: p.submittedAt }] : []),
+            ],
+            cta: { label: 'Review Campaign', url: p.reviewUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_UNDER_REVIEW:
+        return {
+          subject: `Your campaign is under review — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'Your campaign is being reviewed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your campaign <strong>${p.campaignTitle}</strong> has been picked up by our review team. We are carefully evaluating it against our guidelines to ensure it is ready for our community of donors.`,
+              `You will receive an email notification as soon as a decision has been made. Reviews typically complete within <strong>1–3 business days</strong>.`,
+            ],
+            note: `Please ensure your inbox is active so you don't miss our response. Check your spam folder if needed.`,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_APPROVED:
+        return {
+          subject: `Alhamdulillah! Your campaign is live — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'Alhamdulillah! Your campaign is now live',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your campaign <strong>${p.campaignTitle}</strong> has been reviewed and approved. It is now live on infaq.ng and visible to our community of donors.`,
+              `May Allah grant barakah to your efforts, open the hearts of generous donors towards your cause, and make it a means of great goodness. Ameen.`,
+              `Share your campaign link widely — through WhatsApp, social media, email, and word of mouth — to maximise your reach.`,
+            ],
+            cta: { label: 'View Your Live Campaign', url: p.campaignUrl },
+            note: `Campaign link: ${p.campaignUrl}`,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_REJECTED:
+        return {
+          subject: `Update on your campaign — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'Update on your campaign submission',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `We have carefully reviewed your campaign <strong>${p.campaignTitle}</strong> and are unable to approve it at this time.`,
+              `You are welcome to update your campaign to address the feedback and resubmit for review. Our team is here to help if you have questions.`,
+            ],
+            infoRows: [
+              {
+                label: 'Reviewer feedback',
+                value: p.reason ?? 'Please contact our support team for further details.',
+              },
+            ],
+            cta: p.campaignUrl
+              ? { label: 'Edit & Resubmit Campaign', url: p.campaignUrl, color: '#B45309' }
+              : undefined,
+            note: `If you believe this decision was made in error or need further guidance, please contact our support team.`,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_RESUBMITTED:
+        return {
+          subject: `[Admin] Campaign resubmitted for review — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'A campaign has been resubmitted',
+            paragraphs: [
+              `A campaigner has updated and resubmitted their campaign after a previous rejection. Please review it again in the admin dashboard.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Submitted by', value: p.submitterEmail },
+              ...(p.resubmissionCount
+                ? [{ label: 'Resubmission #', value: p.resubmissionCount }]
+                : []),
+              ...(p.submittedAt ? [{ label: 'Resubmitted at', value: p.submittedAt }] : []),
+            ],
+            cta: { label: 'Review Resubmission', url: p.reviewUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_UPDATE:
+        return {
+          subject: `Campaign update: ${p.updateTitle} — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'New update from a campaign you supported',
+            greeting: `As-salamu Alaykum, ${p.donorName ?? 'Generous Donor'}.`,
+            paragraphs: [
+              `The campaign <strong>${p.campaignTitle}</strong>, which you generously supported, has posted a new update.`,
+              `<strong>${p.updateTitle}</strong>`,
+              p.updateBody ?? '',
+            ],
+            cta: p.campaignUrl ? { label: 'Read Full Update', url: p.campaignUrl } : undefined,
+            note: `JazakAllahu Khairan for your continued support. May Allah multiply your reward.`,
+          }),
+        };
+
+      // ── Withdrawals ───────────────────────────────────────────────────────
+
+      case EmailJobType.WITHDRAWAL_REQUESTED:
+        return {
+          subject: `[Admin] Withdrawal request — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'A withdrawal request requires your approval',
+            paragraphs: [
+              `A campaigner has submitted a withdrawal request. Please review it in the admin dashboard and approve or reject it promptly.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Amount', value: `₦${p.amountFormatted}` },
+              ...(p.requestedBy ? [{ label: 'Requested by', value: p.requestedBy }] : []),
+              ...(p.requestedAt ? [{ label: 'Requested at', value: p.requestedAt }] : []),
+            ],
+            cta: { label: 'Review Withdrawal', url: p.reviewUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.WITHDRAWAL_REJECTED:
+        return {
+          subject: `Your withdrawal request was not approved — ${p.campaignTitle}`,
+          html: this.buildEmail({
+            heading: 'Update on your withdrawal request',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your withdrawal request for campaign <strong>${p.campaignTitle}</strong> was reviewed and could not be approved at this time.`,
+              `<strong>Reason:</strong> ${p.reason ?? 'Please contact support for further details.'}`,
+              `If you believe this was made in error or would like to submit a new withdrawal request, please visit your campaign dashboard.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Amount Requested', value: `₦${p.amountFormatted}` },
+            ],
+            cta: p.campaignUrl
+              ? { label: 'View Campaign Dashboard', url: p.campaignUrl, color: '#B45309' }
+              : undefined,
+            note: `Contact our support team if you need further clarification on this decision.`,
+          }),
+        };
+
+      default:
+        return {
+          subject: 'Notification from infaq.ng',
+          html: this.buildEmail({
+            heading: 'Notification from infaq.ng',
+            paragraphs: [`You have a new notification. Please log in to your account for details.`],
+            cta: { label: 'Visit infaq.ng', url: 'https://infaq.ng' },
+          }),
+        };
+    }
+  }
+}

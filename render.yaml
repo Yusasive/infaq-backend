@@ -1,0 +1,112 @@
+# Render deployment configuration — https://render.com/docs/render-yaml-spec
+#
+# Setup steps:
+#  1. Push infaq-backend/ as a GitHub/GitLab repo (or use the full monorepo and
+#     set "Root Directory" to infaq-backend in the Render dashboard).
+#  2. Connect the repo to Render and select "Use render.yaml".
+#  3. After first deploy, go to Environment and fill in the values marked sync: false.
+
+services:
+  # ── Backend API (NestJS) ──────────────────────────────────────────────────
+  - type: web
+    name: infaq-api
+    runtime: node
+    region: oregon
+    plan: free
+    buildCommand: >
+      npm install -g pnpm@9.0.0 &&
+      pnpm install --frozen-lockfile &&
+      pnpm --filter @infaq/api run prisma:generate &&
+      pnpm run build
+    preDeployCommand: pnpm --filter @infaq/api run prisma:deploy
+    startCommand: node apps/api/dist/main
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+      # Render injects PORT automatically — no need to set it here
+
+      # ── Database & Cache ──────────────────────────────────────────────────
+      - key: DATABASE_URL
+        fromDatabase:
+          name: infaq-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: infaq-redis
+          property: connectionString
+
+      # ── JWT (auto-generated on first deploy) ─────────────────────────────
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_EXPIRY
+        value: 15m
+      - key: JWT_REFRESH_EXPIRY_DONOR
+        value: 7d
+      - key: JWT_REFRESH_EXPIRY_ADMIN
+        value: 8h
+
+      # ── Secrets (fill manually in Render dashboard after first deploy) ────
+      - key: ENCRYPTION_KEY
+        sync: false
+      - key: PAYSTACK_SECRET_KEY
+        sync: false
+      - key: PAYSTACK_PUBLIC_KEY
+        sync: false
+      - key: PAYSTACK_WEBHOOK_SECRET
+        sync: false
+      - key: CLOUDINARY_URL
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SENTRY_DSN
+        sync: false
+
+      # ── URLs (fill manually — known after the service is created) ─────────
+      - key: APP_URL
+        sync: false
+      - key: API_URL
+        sync: false
+
+      # ── Static config ─────────────────────────────────────────────────────
+      - key: CLOUDINARY_PRIVATE_FOLDER
+        value: campaigns/documents/private
+      - key: SMTP_PORT
+        value: "587"
+      - key: EMAIL_FROM
+        value: noreply@infaq.ng
+
+      # ── Business rules ────────────────────────────────────────────────────
+      - key: ADMIN_WITHDRAWAL_THRESHOLD_KOBO
+        value: "50000000"
+      - key: MAX_CAMPAIGN_RESUBMISSIONS
+        value: "3"
+      - key: CAMPAIGN_REVIEW_SLA_HOURS
+        value: "48"
+      - key: MIN_DONATION_KOBO
+        value: "50000"
+      - key: MAX_DONATION_KOBO
+        value: "100000000"
+
+  # ── Redis (BullMQ + session cache) ────────────────────────────────────────
+  - type: redis
+    name: infaq-redis
+    region: oregon
+    plan: free
+    ipAllowList: []
+
+# ── PostgreSQL ────────────────────────────────────────────────────────────────
+databases:
+  - name: infaq-postgres
+    databaseName: infaq
+    user: infaq
+    region: oregon
+    plan: free

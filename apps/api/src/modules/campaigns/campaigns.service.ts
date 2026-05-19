@@ -1,0 +1,449 @@
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Campaign, CampaignStatus, Prisma } from '@prisma/client';
+import { PrismaService } from '../../common/services/prisma.service';
+import { RedisService } from '../../common/services/redis.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { generateSlug } from '../../common/utils/slug.util';
+import { sanitizeHtml } from '../../common/utils/sanitize.util';
+import { encrypt } from '../../common/utils/crypto.util';
+import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { EmailJobType } from '@infaq/types';
+import { createHash } from 'crypto';
+import { CreateCampaignDto } from './dto/create-campaign.dto';
+import { UpdateCampaignDto, AddBankDetailDto, AddDocumentDto } from './dto/update-campaign.dto';
+import { QueryCampaignsDto, CampaignSortBy } from './dto/query-campaigns.dto';
+
+@Injectable()
+export class CampaignsService {
+  private readonly logger = new Logger(CampaignsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
+  ) {}
+
+  // ── Public: List live campaigns ───────────────────────────────────────────
+
+  async findAll(query: QueryCampaignsDto) {
+    const { page = 1, limit = 12, causeType, givingType, sort = CampaignSortBy.RECENT } = query;
+
+    // Cache by filter hash
+    const filterHash = createHash('md5').update(JSON.stringify(query)).digest('hex');
+    const cacheKey = `campaign:list:${filterHash}`;
+    const cached = await this.redis.getJson(cacheKey);
+    if (cached) return cached;
+
+    const where: Prisma.CampaignWhereInput = {
+      status: CampaignStatus.LIVE,
+      deletedAt: null,
+      ...(causeType && { causeType }),
+      ...(givingType && { givingType }),
+    };
+
+    const orderBy = this.buildOrderBy(sort);
+    const { skip, take } = paginate(page, limit);
+
+    const [campaigns, total] = await this.prisma.$transaction([
+      this.prisma.campaign.findMany({
+        where,
+        orderBy,
+        skip,
+        take,
+        include: { _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } } },
+      }),
+      this.prisma.campaign.count({ where }),
+    ]);
+
+    const result = buildPaginatedResponse(campaigns, total, page, limit);
+    await this.redis.setJson(cacheKey, result, 30);
+    return result;
+  }
+
+  // ── Public: Campaign by slug ──────────────────────────────────────────────
+
+  async findBySlug(slug: string) {
+    const cacheKey = `campaign:stats:${slug}`;
+    const cached = await this.redis.getJson(cacheKey);
+    if (cached) return cached;
+
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { slug, deletedAt: null },
+      include: {
+        milestones: true,
+        updates: { orderBy: { createdAt: 'desc' }, take: 5 },
+        _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
+      },
+    });
+
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const totalRaised = await this.prisma.donation.aggregate({
+      where: { campaignId: campaign.id, status: 'SUCCESSFUL' },
+      _sum: { netAmountKobo: true },
+    });
+
+    const daysLeft = campaign.endDate
+      ? Math.max(0, Math.ceil((campaign.endDate.getTime() - Date.now()) / 86400000))
+      : null;
+
+    const result = {
+      ...campaign,
+      stats: {
+        totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+        donorCount: campaign._count.donations,
+        daysLeft,
+        percentFunded:
+          campaign.goalAmountKobo > 0n
+            ? Number(((totalRaised._sum.netAmountKobo ?? 0n) * 100n) / campaign.goalAmountKobo)
+            : 0,
+      },
+    };
+
+    await this.redis.setJson(cacheKey, result, 30);
+    return result;
+  }
+
+  // ── Campaigner: Create draft ───────────────────────────────────────────────
+
+  async create(userId: string, dto: CreateCampaignDto): Promise<Campaign> {
+    const slug = generateSlug(dto.title);
+    const story = sanitizeHtml(dto.story);
+
+    if (dto.isZakatEligible && !dto.zakatJustification) {
+      throw new BadRequestException('zakatJustification is required when isZakatEligible is true');
+    }
+
+    const campaign = await this.prisma.campaign.create({
+      data: {
+        slug,
+        title: dto.title,
+        tagline: dto.tagline,
+        story,
+        shaykhNote: dto.shaykhNote,
+        causeType: dto.causeType,
+        givingType: dto.givingType,
+        isZakatEligible: dto.isZakatEligible ?? false,
+        zakatJustification: dto.zakatJustification,
+        goalAmountKobo: BigInt(dto.goalAmountKobo),
+        currency: dto.currency ?? 'NGN',
+        recipientType: dto.recipientType,
+        location: dto.location,
+        urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
+        endDate: dto.endDate ? new Date(dto.endDate) : undefined,
+        createdById: userId,
+        source: 'USER',
+      },
+    });
+
+    // Mark user as campaigner if first campaign
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { isCampaigner: true },
+    });
+
+    return campaign;
+  }
+
+  // ── Campaigner: Update draft/rejected campaign ────────────────────────────
+
+  async update(campaignId: string, userId: string, dto: UpdateCampaignDto): Promise<Campaign> {
+    const campaign = await this.findOwned(campaignId, userId);
+
+    if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
+      throw new ForbiddenException('Campaign can only be edited in DRAFT or REJECTED status');
+    }
+
+    const data: Prisma.CampaignUpdateInput = {};
+
+    if (dto.title !== undefined) data.title = dto.title;
+    if (dto.tagline !== undefined) data.tagline = dto.tagline;
+    if (dto.story !== undefined) data.story = sanitizeHtml(dto.story);
+    if (dto.shaykhNote !== undefined) data.shaykhNote = dto.shaykhNote;
+    if (dto.causeType !== undefined) data.causeType = dto.causeType;
+    if (dto.givingType !== undefined) data.givingType = dto.givingType;
+    if (dto.isZakatEligible !== undefined) data.isZakatEligible = dto.isZakatEligible;
+    if (dto.zakatJustification !== undefined) data.zakatJustification = dto.zakatJustification;
+    if (dto.goalAmountKobo !== undefined) data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    if (dto.currency !== undefined) data.currency = dto.currency;
+    if (dto.recipientType !== undefined) data.recipientType = dto.recipientType;
+    if (dto.location !== undefined) data.location = dto.location;
+    if (dto.urgencyLevel !== undefined) data.urgencyLevel = dto.urgencyLevel;
+    if (dto.endDate !== undefined) data.endDate = new Date(dto.endDate);
+    if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
+
+    return this.prisma.campaign.update({ where: { id: campaignId }, data });
+  }
+
+  // ── Campaigner: Add bank details ──────────────────────────────────────────
+
+  async upsertBankDetails(campaignId: string, userId: string, dto: AddBankDetailDto) {
+    await this.findOwned(campaignId, userId);
+
+    const encryptedAccountNumber = encrypt(
+      dto.accountNumber,
+      this.config.getOrThrow('ENCRYPTION_KEY'),
+    );
+
+    return this.prisma.campaignBankDetail.upsert({
+      where: { campaignId },
+      create: {
+        campaignId,
+        accountNumber: encryptedAccountNumber,
+        bankCode: dto.bankCode,
+        bankName: dto.bankName,
+        accountName: 'Pending verification',
+      },
+      update: {
+        accountNumber: encryptedAccountNumber,
+        bankCode: dto.bankCode,
+        bankName: dto.bankName,
+      },
+    });
+  }
+
+  // ── Campaigner: Add document ──────────────────────────────────────────────
+
+  async addDocument(campaignId: string, userId: string, dto: AddDocumentDto) {
+    await this.findOwned(campaignId, userId);
+
+    const count = await this.prisma.campaignDocument.count({ where: { campaignId } });
+    if (count >= 10) throw new BadRequestException('Maximum 10 documents per campaign');
+
+    return this.prisma.campaignDocument.create({
+      data: {
+        campaignId,
+        url: dto.url,
+        publicId: dto.publicId,
+        fileType: dto.fileType,
+        label: dto.label,
+      },
+    });
+  }
+
+  // ── Campaigner: Submit for review ─────────────────────────────────────────
+
+  async submit(campaignId: string, userId: string): Promise<Campaign> {
+    const campaign = await this.findOwned(campaignId, userId);
+
+    // Idempotent — already submitted
+    if (campaign.status === CampaignStatus.PENDING_REVIEW) return campaign;
+
+    if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
+      throw new BadRequestException(`Cannot submit a campaign in ${campaign.status} status`);
+    }
+
+    // Validate all required fields
+    await this.validateForSubmission(campaign.id);
+
+    const maxResubmissions = this.config.get<number>('MAX_CAMPAIGN_RESUBMISSIONS', 3);
+    if (
+      campaign.resubmissionCount >= maxResubmissions &&
+      campaign.status === CampaignStatus.REJECTED
+    ) {
+      throw new BadRequestException(`Maximum resubmissions (${maxResubmissions}) reached`);
+    }
+
+    const isResubmission = campaign.status === CampaignStatus.REJECTED;
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: {
+        status: CampaignStatus.PENDING_REVIEW,
+        submittedById: userId,
+        submittedAt: new Date(),
+        ...(isResubmission && { resubmissionCount: { increment: 1 } }),
+      },
+    });
+
+    // Notify admins
+    const admins = await this.prisma.user.findMany({
+      where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] }, deletedAt: null },
+    });
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+
+    const emailType = isResubmission
+      ? EmailJobType.CAMPAIGN_RESUBMITTED
+      : EmailJobType.CAMPAIGN_SUBMITTED;
+
+    await this.notifications.enqueueEmailBatch(
+      admins.map((admin) => ({
+        type: emailType,
+        to: admin.email,
+        payload: {
+          campaignTitle: campaign.title,
+          submitterEmail: user?.email ?? '',
+          reviewUrl: `${this.config.get('APP_URL')}/admin/campaigns/${campaign.id}/review`,
+        },
+      })),
+    );
+
+    return updated;
+  }
+
+  // ── Campaigner: My campaigns ──────────────────────────────────────────────
+
+  async findMyCampaigns(userId: string, page = 1, limit = 12) {
+    const { skip, take } = paginate(page, limit);
+    const where = { createdById: userId, deletedAt: null };
+
+    const [campaigns, total] = await this.prisma.$transaction([
+      this.prisma.campaign.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } }),
+      this.prisma.campaign.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(campaigns, total, page, limit);
+  }
+
+  async findMyOne(campaignId: string, userId: string) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, createdById: userId, deletedAt: null },
+      include: { bankDetails: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const lastReview = await this.prisma.campaignReviewLog.findFirst({
+      where: { campaignId: campaign.id },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    return { ...campaign, lastReview };
+  }
+
+  async getMyMilestones(campaignId: string, userId: string) {
+    await this.findOwned(campaignId, userId); // Verify ownership
+
+    return this.prisma.campaignMilestone.findMany({
+      where: { campaignId },
+      orderBy: { targetKobo: 'asc' },
+    });
+  }
+
+  // ── Campaigner: Soft delete ───────────────────────────────────────────────
+
+  async remove(campaignId: string, userId: string): Promise<void> {
+    const campaign = await this.findOwned(campaignId, userId);
+
+    if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
+      throw new ForbiddenException('Only DRAFT or REJECTED campaigns can be deleted');
+    }
+
+    await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { deletedAt: new Date() },
+    });
+  }
+
+  // ── Public: Platform stats ────────────────────────────────────────────────
+
+  async getPlatformStats() {
+    const cacheKey = 'platform:stats';
+    const cached = await this.redis.getJson(cacheKey);
+    if (cached) return cached;
+
+    const [totalRaised, activeCampaigns, donorCount] = await this.prisma.$transaction([
+      this.prisma.donation.aggregate({
+        where: { status: 'SUCCESSFUL' },
+        _sum: { netAmountKobo: true },
+      }),
+      this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
+      this.prisma.donation.groupBy({
+        by: ['donorEmail'],
+        where: { status: 'SUCCESSFUL' },
+        orderBy: { donorEmail: 'asc' },
+      }),
+    ]);
+
+    const stats = {
+      totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+      activeCampaigns,
+      donorCount: donorCount.length,
+    };
+
+    await this.redis.setJson(cacheKey, stats, 300);
+    return stats;
+  }
+
+  async getCausesStats() {
+    const cacheKey = 'causes:stats';
+    const cached = await this.redis.getJson(cacheKey);
+    if (cached) return cached;
+
+    const stats = await this.prisma.campaign.groupBy({
+      by: ['causeType'],
+      where: { status: CampaignStatus.LIVE, deletedAt: null },
+      _count: true,
+    });
+
+    const result = stats.map((s) => ({ causeType: s.causeType, count: s._count }));
+    await this.redis.setJson(cacheKey, result, 600);
+    return result;
+  }
+
+  // ── Private Helpers ───────────────────────────────────────────────────────
+
+  async findOwned(campaignId: string, userId: string): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, createdById: userId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    return campaign;
+  }
+
+  async findById(campaignId: string): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    return campaign;
+  }
+
+  private async validateForSubmission(campaignId: string): Promise<void> {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId },
+      include: { bankDetails: true, documents: true },
+    });
+
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const errors: string[] = [];
+
+    if (!campaign.title) errors.push('title');
+    if (!campaign.tagline) errors.push('tagline');
+    if ((campaign.story ?? '').length < 100) errors.push('story (min 100 chars)');
+    if (!campaign.causeType) errors.push('causeType');
+    if (!campaign.givingType) errors.push('givingType');
+    if (!campaign.goalAmountKobo || campaign.goalAmountKobo <= 0n) errors.push('goalAmountKobo');
+    if (!campaign.recipientType) errors.push('recipientType');
+    if (campaign.coverImages.length < 1) errors.push('coverImages (min 1)');
+    if (!campaign.bankDetails) errors.push('bankDetails');
+    if (campaign.documents.length < 1) errors.push('documents (min 1)');
+    if (campaign.isZakatEligible && !campaign.zakatJustification) {
+      errors.push('zakatJustification (required for zakat-eligible campaigns)');
+    }
+
+    if (errors.length > 0) {
+      throw new BadRequestException(`Missing required fields: ${errors.join(', ')}`);
+    }
+  }
+
+  private buildOrderBy(sort: CampaignSortBy): Prisma.CampaignOrderByWithRelationInput[] {
+    switch (sort) {
+      case CampaignSortBy.URGENCY:
+        return [{ urgencyLevel: 'desc' }, { createdAt: 'desc' }];
+      case CampaignSortBy.MOST_FUNDED:
+        return [{ createdAt: 'desc' }]; // Would need a view or computed field for proper sort
+      default:
+        return [{ createdAt: 'desc' }];
+    }
+  }
+}

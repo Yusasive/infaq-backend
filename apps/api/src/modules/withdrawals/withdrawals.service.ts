@@ -1,0 +1,283 @@
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  Logger,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { WithdrawalStatus, CampaignStatus } from '@prisma/client';
+import { createId } from '@paralleldrive/cuid2';
+
+import { PrismaService } from '../../common/services/prisma.service';
+import { RedisService } from '../../common/services/redis.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { PaystackService } from '../payments/paystack.service';
+import { decrypt } from '../../common/utils/crypto.util';
+import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { formatKoboToNaira } from '../../common/utils/money.util';
+import { EmailJobType, UserRole } from '@infaq/types';
+import {
+  CreateWithdrawalDto,
+  ApproveWithdrawalDto,
+  RejectWithdrawalDto,
+} from './dto/withdrawal.dto';
+
+@Injectable()
+export class WithdrawalsService {
+  private readonly logger = new Logger(WithdrawalsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
+    private readonly paystack: PaystackService,
+    private readonly config: ConfigService,
+  ) {}
+
+  // ── Create withdrawal request ─────────────────────────────────────────────
+
+  async create(adminId: string, dto: CreateWithdrawalDto) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: dto.campaignId, deletedAt: null },
+      include: { bankDetails: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    if (campaign.status === CampaignStatus.ARCHIVED) {
+      throw new BadRequestException('Cannot withdraw from an archived campaign');
+    }
+    if (!campaign.bankDetails) {
+      throw new BadRequestException('Campaign has no bank details on file');
+    }
+
+    // Check available balance (total raised - total disbursed/approved withdrawals)
+    const available = await this.getAvailableBalance(dto.campaignId);
+    const amountKobo = BigInt(dto.amountKobo);
+
+    if (amountKobo > available) {
+      throw new BadRequestException(
+        `Insufficient balance. Available: ₦${formatKoboToNaira(available)}, Requested: ₦${formatKoboToNaira(amountKobo)}`,
+      );
+    }
+
+    const withdrawal = await this.prisma.$transaction(async (tx) => {
+      const w = await tx.withdrawal.create({
+        data: {
+          campaignId: dto.campaignId,
+          requestedById: adminId,
+          amountKobo,
+          currency: 'NGN',
+          status: WithdrawalStatus.PENDING,
+          milestoneId: dto.milestoneId,
+          notes: dto.notes,
+        },
+      });
+
+      await tx.withdrawalAuditLog.create({
+        data: {
+          withdrawalId: w.id,
+          actorId: adminId,
+          action: 'CREATED',
+          previousStatus: WithdrawalStatus.PENDING,
+          newStatus: WithdrawalStatus.PENDING,
+        },
+      });
+
+      return w;
+    });
+
+    // Notify SUPER_ADMIN
+    const superAdmins = await this.prisma.user.findMany({
+      where: { role: 'SUPER_ADMIN', deletedAt: null },
+    });
+
+    await this.notifications.enqueueEmailBatch(
+      superAdmins.map((sa) => ({
+        type: EmailJobType.WITHDRAWAL_REQUESTED,
+        to: sa.email,
+        payload: {
+          campaignTitle: campaign.title,
+          amountFormatted: formatKoboToNaira(amountKobo),
+          reviewUrl: `${this.config.get('APP_URL')}/admin/withdrawals/${withdrawal.id}`,
+        },
+      })),
+    );
+
+    return withdrawal;
+  }
+
+  // ── List withdrawals ──────────────────────────────────────────────────────
+
+  async findAll(page = 1, limit = 20, status?: WithdrawalStatus) {
+    const { skip, take } = paginate(page, limit);
+    const where = { ...(status && { status }) };
+
+    const [withdrawals, total] = await this.prisma.$transaction([
+      this.prisma.withdrawal.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: {
+          campaign: { select: { id: true, title: true, slug: true } },
+          auditLogs: { orderBy: { createdAt: 'asc' } },
+        },
+      }),
+      this.prisma.withdrawal.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(withdrawals, total, page, limit);
+  }
+
+  // ── Approve withdrawal ────────────────────────────────────────────────────
+
+  async approve(
+    withdrawalId: string,
+    actorId: string,
+    actorRole: string,
+    dto: ApproveWithdrawalDto,
+  ) {
+    const withdrawal = await this.prisma.withdrawal.findUnique({
+      where: { id: withdrawalId },
+      include: { campaign: { include: { bankDetails: true } } },
+    });
+
+    if (!withdrawal) throw new NotFoundException('Withdrawal not found');
+    if (withdrawal.status !== WithdrawalStatus.PENDING) {
+      throw new BadRequestException(`Cannot approve a withdrawal in ${withdrawal.status} status`);
+    }
+
+    const threshold = BigInt(this.config.get<number>('ADMIN_WITHDRAWAL_THRESHOLD_KOBO', 50000000));
+    if (withdrawal.amountKobo > threshold && actorRole !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException(
+        `Withdrawals above ₦${formatKoboToNaira(threshold)} require SUPER_ADMIN approval`,
+      );
+    }
+
+    if (!withdrawal.campaign.bankDetails) {
+      throw new BadRequestException('Campaign has no bank details');
+    }
+
+    const accountNumber = decrypt(
+      withdrawal.campaign.bankDetails.accountNumber,
+      this.config.getOrThrow('ENCRYPTION_KEY'),
+    );
+
+    // Create Paystack transfer recipient
+    const { recipientCode } = await this.paystack.createTransferRecipient({
+      accountNumber,
+      bankCode: withdrawal.campaign.bankDetails.bankCode,
+      name: withdrawal.campaign.bankDetails.accountName,
+    });
+
+    const reference = `WD-${createId()}`;
+
+    const { transferCode } = await this.paystack.initiateTransfer({
+      amount: Number(withdrawal.amountKobo),
+      reference,
+      recipientCode,
+      reason: `Withdrawal for campaign: ${withdrawal.campaign.title}`,
+    });
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const w = await tx.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          status: WithdrawalStatus.APPROVED,
+          approvedById: actorId,
+          transferRef: transferCode,
+          notes: dto.notes,
+        },
+      });
+
+      await tx.withdrawalAuditLog.create({
+        data: {
+          withdrawalId,
+          actorId,
+          action: 'APPROVED',
+          previousStatus: WithdrawalStatus.PENDING,
+          newStatus: WithdrawalStatus.APPROVED,
+          notes: dto.notes,
+        },
+      });
+
+      return w;
+    });
+
+    return updated;
+  }
+
+  // ── Reject withdrawal ─────────────────────────────────────────────────────
+
+  async reject(withdrawalId: string, actorId: string, dto: RejectWithdrawalDto) {
+    const withdrawal = await this.prisma.withdrawal.findUnique({ where: { id: withdrawalId } });
+    if (!withdrawal) throw new NotFoundException('Withdrawal not found');
+    if (withdrawal.status !== WithdrawalStatus.PENDING) {
+      throw new BadRequestException(`Cannot reject a withdrawal in ${withdrawal.status} status`);
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const w = await tx.withdrawal.update({
+        where: { id: withdrawalId },
+        data: {
+          status: WithdrawalStatus.REJECTED,
+          rejectionReason: dto.rejectionReason,
+        },
+      });
+
+      await tx.withdrawalAuditLog.create({
+        data: {
+          withdrawalId,
+          actorId,
+          action: 'REJECTED',
+          previousStatus: WithdrawalStatus.PENDING,
+          newStatus: WithdrawalStatus.REJECTED,
+          notes: dto.rejectionReason,
+        },
+      });
+
+      return w;
+    });
+
+    // Notify the requesting admin
+    const requester = await this.prisma.user.findUnique({
+      where: { id: withdrawal.requestedById },
+    });
+    if (requester) {
+      await this.notifications.enqueueEmail({
+        type: EmailJobType.WITHDRAWAL_REJECTED,
+        to: requester.email,
+        payload: {
+          amount: formatKoboToNaira(withdrawal.amountKobo),
+          reason: dto.rejectionReason,
+        },
+      });
+    }
+
+    return updated;
+  }
+
+  // ── Available balance ─────────────────────────────────────────────────────
+
+  private async getAvailableBalance(campaignId: string): Promise<bigint> {
+    const [raised, disbursed] = await this.prisma.$transaction([
+      this.prisma.donation.aggregate({
+        where: { campaignId, status: 'SUCCESSFUL' },
+        _sum: { netAmountKobo: true },
+      }),
+      this.prisma.withdrawal.aggregate({
+        where: {
+          campaignId,
+          status: {
+            in: [WithdrawalStatus.APPROVED, WithdrawalStatus.DISBURSED, WithdrawalStatus.PENDING],
+          },
+        },
+        _sum: { amountKobo: true },
+      }),
+    ]);
+
+    const totalRaised = raised._sum.netAmountKobo ?? 0n;
+    const totalDisbursed = disbursed._sum.amountKobo ?? 0n;
+    return totalRaised - totalDisbursed;
+  }
+}

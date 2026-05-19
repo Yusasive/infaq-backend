@@ -1,0 +1,373 @@
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+  UnauthorizedException,
+  Logger,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { DonationStatus, CampaignStatus } from '@prisma/client';
+import { createId } from '@paralleldrive/cuid2';
+
+import { PrismaService } from '../../common/services/prisma.service';
+import { RedisService } from '../../common/services/redis.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { PaystackService } from '../payments/paystack.service';
+import { calculateNetAmount, formatKoboToNaira } from '../../common/utils/money.util';
+import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { generateSecureToken } from '../../common/utils/crypto.util';
+import { EmailJobType } from '@infaq/types';
+import { InitiateDonationDto } from './dto/initiate-donation.dto';
+
+@Injectable()
+export class DonationsService {
+  private readonly logger = new Logger(DonationsService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
+    private readonly paystack: PaystackService,
+    private readonly config: ConfigService,
+  ) {}
+
+  // ── Initiate donation ───────────────────────────��─────────────────────────
+
+  async initiate(dto: InitiateDonationDto, donorId: string | null, ip: string) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: dto.campaignId, deletedAt: null },
+    });
+
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    if (campaign.status !== CampaignStatus.LIVE) {
+      throw new BadRequestException('Campaign is not currently accepting donations');
+    }
+
+    const amountKobo = BigInt(dto.amountKobo);
+    const { netAmountKobo, feeCoveredKobo, totalChargedKobo } = calculateNetAmount(
+      amountKobo,
+      dto.coverFee ?? false,
+    );
+
+    const reference = `INF-${createId()}`;
+
+    const donation = await this.prisma.donation.create({
+      data: {
+        campaignId: campaign.id,
+        donorId,
+        amountKobo,
+        currency: dto.currency ?? 'NGN',
+        feeCoveredKobo,
+        netAmountKobo,
+        paymentGateway: 'PAYSTACK',
+        gatewayReference: reference,
+        status: DonationStatus.PENDING,
+        donorName: dto.donorName,
+        donorEmail: dto.donorEmail,
+        message: dto.message,
+        visibility: dto.visibility ?? 'PUBLIC_ALL',
+        isRecurring: dto.isRecurring ?? false,
+        ipAddress: ip,
+      },
+    });
+
+    const donorEmail =
+      dto.donorEmail ??
+      (donorId
+        ? ((await this.prisma.user.findUnique({ where: { id: donorId } }))?.email ?? '')
+        : '');
+
+    if (!donorEmail) {
+      throw new BadRequestException('donorEmail is required for guest donations');
+    }
+
+    const { accessCode, authorizationUrl } = await this.paystack.initializeTransaction({
+      email: donorEmail,
+      amount: Number(totalChargedKobo),
+      reference,
+      metadata: {
+        donationId: donation.id,
+        campaignId: campaign.id,
+        campaignTitle: campaign.title,
+        coverFee: dto.coverFee ?? false,
+      },
+    });
+
+    return {
+      donationId: donation.id,
+      reference,
+      accessCode,
+      authorizationUrl,
+      amountKobo: amountKobo.toString(),
+      feeCoveredKobo: feeCoveredKobo.toString(),
+      totalChargedKobo: totalChargedKobo.toString(),
+    };
+  }
+
+  // ── Verify payment ────────────────────────────────��───────────────────────
+
+  async verify(reference: string) {
+    const donation = await this.prisma.donation.findUnique({
+      where: { gatewayReference: reference },
+    });
+    if (!donation) throw new NotFoundException('Donation not found');
+
+    // Idempotent
+    if (donation.status === DonationStatus.SUCCESSFUL) {
+      return { verified: true, donation };
+    }
+
+    const verification = await this.paystack.verifyTransaction(reference);
+
+    if (verification.status !== 'success') {
+      await this.prisma.donation.update({
+        where: { id: donation.id },
+        data: { status: DonationStatus.FAILED },
+      });
+      throw new BadRequestException('Payment verification failed');
+    }
+
+    const updated = await this.prisma.donation.update({
+      where: { id: donation.id },
+      data: { status: DonationStatus.SUCCESSFUL },
+    });
+
+    // Invalidate campaign stats cache
+    await this.redis.del(`campaign:stats:${donation.campaignId}`);
+    await this.redis.delPattern(`campaign:list:*`);
+    await this.redis.del('platform:stats');
+    await this.redis.del('admin:dashboard:stats');
+
+    // Enqueue receipt
+    const email =
+      donation.donorEmail ??
+      (donation.donorId
+        ? (await this.prisma.user.findUnique({ where: { id: donation.donorId } }))?.email
+        : null);
+    if (email) {
+      const campaign = await this.prisma.campaign.findUnique({
+        where: { id: donation.campaignId },
+      });
+
+      await this.notifications.enqueueEmail({
+        type: EmailJobType.DONATION_RECEIPT,
+        to: email,
+        payload: {
+          donorName: donation.donorName ?? 'Generous Donor',
+          amountFormatted: formatKoboToNaira(donation.netAmountKobo),
+          campaignTitle: campaign?.title ?? '',
+          reference: donation.gatewayReference,
+          receiptUrl: `${this.config.get('APP_URL')}/donations/receipt/${donation.id}`,
+        },
+      });
+
+      await this.prisma.donation.update({
+        where: { id: donation.id },
+        data: { receiptSentAt: new Date() },
+      });
+    }
+
+    return { verified: true, donation: updated };
+  }
+
+  // ── Public donation feed ────────────────────────────���─────────────────────
+
+  async getDonationFeed(campaignId: string, page = 1, limit = 20) {
+    const { skip, take } = paginate(page, limit);
+    const where = { campaignId, status: DonationStatus.SUCCESSFUL };
+
+    const [donations, total] = await this.prisma.$transaction([
+      this.prisma.donation.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        select: {
+          id: true,
+          amountKobo: true,
+          currency: true,
+          donorName: true,
+          message: true,
+          visibility: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.donation.count({ where }),
+    ]);
+
+    // Apply visibility rules
+    const sanitized = donations.map((d) => ({
+      ...d,
+      amountKobo: d.amountKobo.toString(),
+      donorName:
+        d.visibility === 'ANONYMOUS'
+          ? null
+          : d.visibility === 'PUBLIC_NAME_ONLY'
+            ? d.donorName
+            : d.donorName,
+    }));
+
+    return buildPaginatedResponse(sanitized, total, page, limit);
+  }
+
+  // ── My donation history ───────────────────────────────────────────────────
+
+  async getMyDonations(donorId: string, page = 1, limit = 20) {
+    const { skip, take } = paginate(page, limit);
+    const where = { donorId, status: DonationStatus.SUCCESSFUL };
+
+    const [donations, total] = await this.prisma.$transaction([
+      this.prisma.donation.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: { campaign: { select: { id: true, title: true, slug: true } } },
+      }),
+      this.prisma.donation.count({ where }),
+    ]);
+
+    // Convert BigInt fields to strings for JSON serialization
+    const serializedDonations = donations.map((donation) => ({
+      ...donation,
+      amountKobo: donation.amountKobo.toString(),
+      netAmountKobo: donation.netAmountKobo.toString(),
+      feeCoveredKobo: donation.feeCoveredKobo.toString(),
+    }));
+
+    return buildPaginatedResponse(serializedDonations, total, page, limit);
+  }
+
+  // ── My donation stats ─────────────────────────────────────────────────────
+
+  async getMyStats(donorId: string) {
+    const [totalDonated, campaignsSupported, activePlans] = await this.prisma.$transaction([
+      // Total amount donated (successful donations only)
+      this.prisma.donation.aggregate({
+        where: { donorId, status: DonationStatus.SUCCESSFUL },
+        _sum: { netAmountKobo: true },
+      }),
+      // Number of unique campaigns supported
+      this.prisma.donation.findMany({
+        where: { donorId, status: DonationStatus.SUCCESSFUL },
+        select: { campaignId: true },
+        distinct: ['campaignId'],
+      }),
+      // Active recurring plans
+      this.prisma.recurringPlan.count({
+        where: { donorId, status: 'ACTIVE' },
+      }),
+    ]);
+
+    return {
+      totalDonatedKobo: totalDonated._sum.netAmountKobo?.toString() ?? '0',
+      campaignsSupported: campaignsSupported.length,
+      activePlans,
+    };
+  }
+
+  // ── List recurring plans ──────────────────────────────────────────────────
+
+  async getMyPlans(donorId: string) {
+    return this.prisma.recurringPlan.findMany({
+      where: { donorId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  // ── Manage recurring plan ─────────────────────────────────────────────────
+
+  async manageRecurringPlan(
+    planId: string,
+    donorId: string,
+    action: 'pause' | 'resume' | 'cancel',
+  ) {
+    const plan = await this.prisma.recurringPlan.findFirst({ where: { id: planId, donorId } });
+    if (!plan) throw new NotFoundException('Recurring plan not found');
+
+    switch (action) {
+      case 'pause':
+        await this.paystack.pauseSubscription(plan.gatewayPlanId);
+        return this.prisma.recurringPlan.update({
+          where: { id: planId },
+          data: { status: 'PAUSED' },
+        });
+
+      case 'resume':
+        await this.paystack.resumeSubscription(plan.gatewayPlanId);
+        return this.prisma.recurringPlan.update({
+          where: { id: planId },
+          data: { status: 'ACTIVE' },
+        });
+
+      case 'cancel':
+        await this.paystack.cancelSubscription(plan.gatewayPlanId);
+        return this.prisma.recurringPlan.update({
+          where: { id: planId },
+          data: { status: 'CANCELLED' },
+        });
+    }
+  }
+
+  // ── Receipt ───────────────────────────────────────────────────────────────
+
+  async getReceiptToken(donationId: string, donorId: string): Promise<{ token: string }> {
+    const donation = await this.prisma.donation.findUnique({ where: { id: donationId } });
+    if (!donation) throw new NotFoundException('Donation not found');
+
+    if (donation.donorId && donation.donorId !== donorId) {
+      throw new ForbiddenException('Access denied');
+    }
+
+    const token = generateSecureToken();
+    await this.redis.set(`receipt:${token}`, donationId, 900); // 15 min
+    return { token };
+  }
+
+  // ── Get receipt ───────────────────────────────────────────────────────────
+
+  async getReceipt(donationId: string, donorId: string | null, token: string | null) {
+    if (!token && !donorId) {
+      throw new UnauthorizedException('A valid token or authentication is required');
+    }
+
+    if (token) {
+      const storedId = await this.redis.get(`receipt:${token}`);
+      if (!storedId || storedId !== donationId) {
+        throw new UnauthorizedException('Invalid or expired receipt token');
+      }
+    }
+
+    const donation = await this.prisma.donation.findUnique({
+      where: { id: donationId },
+      include: { campaign: { select: { id: true, title: true, slug: true } } },
+    });
+
+    if (!donation) throw new NotFoundException('Donation not found');
+
+    // JWT path: verify the caller owns the donation
+    if (!token && donorId) {
+      if (!donation.donorId || donation.donorId !== donorId) {
+        throw new ForbiddenException('Access denied');
+      }
+    }
+
+    if (donation.status !== DonationStatus.SUCCESSFUL) {
+      throw new BadRequestException('Receipt is only available for successful donations');
+    }
+
+    return {
+      donationId: donation.id,
+      reference: donation.gatewayReference,
+      donorName: donation.donorName,
+      amountKobo: donation.amountKobo.toString(),
+      netAmountKobo: donation.netAmountKobo.toString(),
+      feeCoveredKobo: donation.feeCoveredKobo.toString(),
+      currency: donation.currency,
+      message: donation.message,
+      createdAt: donation.createdAt,
+      campaign: donation.campaign,
+    };
+  }
+}

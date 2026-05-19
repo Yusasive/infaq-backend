@@ -1,0 +1,53 @@
+version: '3.9'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: infaq_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: infaq
+      POSTGRES_PASSWORD: infaq_secret
+      POSTGRES_DB: infaq
+    ports:
+      - '5435:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U infaq -d infaq']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres_test:
+    image: postgres:16-alpine
+    container_name: infaq_postgres_test
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: infaq
+      POSTGRES_PASSWORD: infaq_secret
+      POSTGRES_DB: infaq_test
+    ports:
+      - '5436:5432'
+    volumes:
+      - postgres_test_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: infaq_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - '6381:6379'
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+  postgres_test_data:
+  redis_data:
