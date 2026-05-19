@@ -1,4 +1,5 @@
-import { Module } from '@nestjs/common';
+import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
+import { AppController } from './app.controller';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
 
@@ -12,10 +13,13 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { AdminModule } from './modules/admin/admin.module';
 import { QueueModule } from './modules/queue/queue.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
+import { HealthModule } from './modules/health/health.module';
 import { PrismaService } from './common/services/prisma.service';
 import { RedisService } from './common/services/redis.service';
+import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 
 @Module({
+  controllers: [AppController],
   imports: [
     // ── Config (global) ────────────────────────────────────────────────────
     ConfigModule.forRoot({
@@ -49,8 +53,14 @@ import { RedisService } from './common/services/redis.service';
     NotificationsModule,
     AdminModule,
     UploadsModule,
+    HealthModule,
   ],
   providers: [PrismaService, RedisService],
   exports: [PrismaService, RedisService],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // Attach X-Request-ID to every request for end-to-end log correlation
+    consumer.apply(CorrelationIdMiddleware).forRoutes('*');
+  }
+}

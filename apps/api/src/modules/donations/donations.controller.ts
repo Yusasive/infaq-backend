@@ -8,6 +8,7 @@ import {
   Query,
   Req,
   UseGuards,
+  UseInterceptors,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { IdempotencyInterceptor } from '../../common/interceptors/idempotency.interceptor';
 import { JwtPayload } from '@infaq/types';
 
 @ApiTags('Donations')
@@ -33,6 +35,7 @@ export class DonationsController {
   @Post('donations/initiate')
   @HttpCode(HttpStatus.CREATED)
   @Throttle({ donation: { limit: 10, ttl: 60000 } })
+  @UseInterceptors(IdempotencyInterceptor)
   @ApiOperation({ summary: 'Initiate a donation and get payment access code' })
   initiate(@Body() dto: InitiateDonationDto, @Req() req: Request & { user?: JwtPayload }) {
     const ip = (req.headers['x-forwarded-for'] as string) ?? req.ip ?? '';

@@ -172,6 +172,18 @@ export class WithdrawalsService {
 
     const reference = `WD-${createId()}`;
 
+    // Pre-check: verify Paystack account has enough balance before initiating
+    const paystackBalance = await this.paystack.getBalance('NGN');
+    if (paystackBalance < Number(withdrawal.amountKobo)) {
+      this.logger.error(
+        `Insufficient Paystack balance for withdrawal ${withdrawalId}: ` +
+          `needed ${withdrawal.amountKobo} kobo, available ${paystackBalance} kobo`,
+      );
+      throw new BadRequestException(
+        'Insufficient platform balance to process this withdrawal. Please contact the administrator.',
+      );
+    }
+
     const { transferCode } = await this.paystack.initiateTransfer({
       amount: Number(withdrawal.amountKobo),
       reference,

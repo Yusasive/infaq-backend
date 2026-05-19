@@ -16,7 +16,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { hashSHA256, encrypt, decrypt, generateSecureToken } from '../../common/utils/crypto.util';
+import {
+  hashSHA256,
+  encrypt,
+  migrateEncryption,
+  generateSecureToken,
+} from '../../common/utils/crypto.util';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { VerifyMfaDto } from './dto/mfa.dto';
@@ -86,9 +91,10 @@ export class AuthService {
 
     // Admin MFA flow
     if ((user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) && user.mfaEnabled) {
+      const jti = uuidv4();
       const tempToken = this.jwtService.sign(
-        { sub: user.id, email: user.email, purpose: 'mfa_challenge' },
-        { expiresIn: '5m', secret: this.config.getOrThrow('JWT_SECRET') },
+        { sub: user.id, email: user.email, purpose: 'mfa_challenge', jti },
+        { expiresIn: '5m', secret: this.config.getOrThrow('JWT_MFA_SECRET') },
       );
       return { tempToken, mfaRequired: true };
     }
@@ -113,10 +119,10 @@ export class AuthService {
     dto: VerifyMfaDto,
     res: { cookie: (name: string, value: string, opts: object) => void },
   ): Promise<{ accessToken: string; user: Partial<User> }> {
-    let payload: { sub: string; purpose: string };
+    let payload: { sub: string; purpose: string; jti?: string };
     try {
       payload = this.jwtService.verify(dto.tempToken, {
-        secret: this.config.getOrThrow('JWT_SECRET'),
+        secret: this.config.getOrThrow('JWT_MFA_SECRET'),
       });
     } catch {
       throw new UnauthorizedException('Invalid or expired MFA challenge');
@@ -125,15 +131,48 @@ export class AuthService {
     if (payload.purpose !== 'mfa_challenge')
       throw new UnauthorizedException('Invalid token purpose');
 
+    // Check if this tempToken has been invalidated after too many failed attempts
+    if (payload.jti) {
+      const blacklisted = await this.redis.get(`mfa-blacklist:${payload.jti}`);
+      if (blacklisted) {
+        throw new UnauthorizedException('MFA challenge has been invalidated. Please log in again.');
+      }
+    }
+
     const user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
     if (!user || !user.mfaSecret) throw new UnauthorizedException('MFA not configured');
 
-    const decryptedSecret = decrypt(user.mfaSecret, this.config.getOrThrow('ENCRYPTION_KEY'));
+    const encryptionKey = this.config.getOrThrow('ENCRYPTION_KEY');
+    const { plaintext: decryptedSecret, newCiphertext } = migrateEncryption(
+      user.mfaSecret,
+      encryptionKey,
+    );
+
+    // Silently upgrade legacy CBC-encrypted secrets to AES-GCM on first use
+    if (newCiphertext) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { mfaSecret: newCiphertext },
+      });
+    }
 
     const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(decryptedSecret) });
     const delta = totp.validate({ token: dto.totpCode, window: 1 });
 
-    if (delta === null) throw new UnauthorizedException('Invalid TOTP code');
+    if (delta === null) {
+      // Track failures per tempToken JTI; blacklist after 3 to prevent brute-force
+      if (payload.jti) {
+        const failKey = `mfa-fail:${payload.jti}`;
+        const existing = await this.redis.get(failKey);
+        const fails = existing ? parseInt(existing, 10) + 1 : 1;
+        await this.redis.set(failKey, String(fails), 300);
+        if (fails >= 3) {
+          await this.redis.set(`mfa-blacklist:${payload.jti}`, '1', 300);
+          throw new UnauthorizedException('Too many failed MFA attempts. Please log in again.');
+        }
+      }
+      throw new UnauthorizedException('Invalid TOTP code');
+    }
 
     await this.prisma.user.update({
       where: { id: user.id },
@@ -157,8 +196,20 @@ export class AuthService {
 
     if (!stored || stored.expiresAt < new Date()) {
       if (stored) {
-        // Reuse of expired token — invalidate all tokens for this user (theft detection)
+        // Reuse of an expired token is a strong theft signal — wipe all sessions and
+        // alert the user so they know to change their password if they didn't do this.
         await this.invalidateAllUserTokens(stored.userId);
+        const victimUser = await this.prisma.user.findUnique({ where: { id: stored.userId } });
+        if (victimUser) {
+          await this.notifications.enqueueEmail({
+            type: EmailJobType.SECURITY_ALERT,
+            to: victimUser.email,
+            payload: {
+              name: victimUser.firstName ?? 'User',
+              loginUrl: `${this.config.get('APP_URL')}/login`,
+            },
+          });
+        }
       }
       throw new UnauthorizedException('Invalid or expired refresh token');
     }
@@ -251,6 +302,7 @@ export class AuthService {
       data: { emailVerified: new Date() },
     });
     await this.redis.del(`verify:${token}`);
+    await this.redis.del(`verify-ref:${userId}`);
 
     return { message: 'Email verified successfully' };
   }
@@ -266,18 +318,17 @@ export class AuthService {
     }
 
     if (user.emailVerified) {
-      throw new BadRequestException('Email is already verified');
+      // Do not reveal whether the email is registered or already verified
+      return {
+        message: 'If that email is registered and unverified, a verification link has been sent.',
+      };
     }
 
-    // Check if there's already a pending verification token
-    const existingTokens = await this.redis.getKeys(`verify:*`);
-    for (const key of existingTokens) {
-      const storedUserId = await this.redis.get(key);
-      if (storedUserId === user.id) {
-        // Delete existing token
-        await this.redis.del(key);
-        break;
-      }
+    // Look up any existing pending token via the O(1) reverse mapping and delete it
+    const existingToken = await this.redis.get(`verify-ref:${user.id}`);
+    if (existingToken) {
+      await this.redis.del(`verify:${existingToken}`);
+      await this.redis.del(`verify-ref:${user.id}`);
     }
 
     await this.sendEmailVerification(user);
@@ -312,7 +363,17 @@ export class AuthService {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (!user.mfaSecret) throw new BadRequestException('MFA setup not initiated');
 
-    const decryptedSecret = decrypt(user.mfaSecret, this.config.getOrThrow('ENCRYPTION_KEY'));
+    const encryptionKey = this.config.getOrThrow('ENCRYPTION_KEY');
+    const { plaintext: decryptedSecret, newCiphertext } = migrateEncryption(
+      user.mfaSecret,
+      encryptionKey,
+    );
+    if (newCiphertext) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { mfaSecret: newCiphertext },
+      });
+    }
     const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(decryptedSecret) });
     const delta = totp.validate({ token: totpCode, window: 1 });
 
@@ -354,6 +415,18 @@ export class AuthService {
       },
     });
 
+    // Enforce a cap of 5 concurrent sessions per user — delete oldest beyond the limit
+    const MAX_SESSIONS = 5;
+    const sessions = await this.prisma.refreshToken.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (sessions.length > MAX_SESSIONS) {
+      const surplus = sessions.slice(0, sessions.length - MAX_SESSIONS).map((s) => s.id);
+      await this.prisma.refreshToken.deleteMany({ where: { id: { in: surplus } } });
+    }
+
     return { accessToken, refreshToken: rawRefreshToken };
   }
 
@@ -377,6 +450,8 @@ export class AuthService {
   private async sendEmailVerification(user: User): Promise<void> {
     const token = generateSecureToken();
     await this.redis.set(`verify:${token}`, user.id, EMAIL_VERIFY_TOKEN_TTL_SECONDS);
+    // Reverse mapping so resend can delete the old token in O(1) without a SCAN
+    await this.redis.set(`verify-ref:${user.id}`, token, EMAIL_VERIFY_TOKEN_TTL_SECONDS);
 
     await this.notifications.enqueueEmail({
       type: EmailJobType.EMAIL_VERIFICATION,
@@ -390,6 +465,9 @@ export class AuthService {
 
   private async invalidateAllUserTokens(userId: string): Promise<void> {
     await this.prisma.refreshToken.deleteMany({ where: { userId } });
+    // Fence out all access tokens issued before now. TTL matches the max access-token
+    // lifetime (24h) so the key auto-expires and doesn't persist indefinitely.
+    await this.redis.setUserRevocationFence(userId);
   }
 
   private sanitizeUser(user: User): Partial<User> {
@@ -401,6 +479,7 @@ export class AuthService {
 
   async getMe(userId: string): Promise<Partial<User>> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (user.deletedAt) throw new UnauthorizedException('Account has been deactivated');
     return this.sanitizeUser(user);
   }
 

@@ -1,11 +1,12 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Processor, WorkerHost, OnWorkerEvent, InjectQueue } from '@nestjs/bullmq';
 import { Logger, Injectable } from '@nestjs/common';
-import { Job } from 'bullmq';
+import { Job, Queue } from 'bullmq';
 import { WebhookJob } from '@infaq/types';
 import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { QUEUE_NAMES } from '../queue.constants';
 import { DonationStatus, WithdrawalStatus } from '@prisma/client';
+import { DlqJob } from './dlq.processor';
 
 @Injectable()
 @Processor(QUEUE_NAMES.WEBHOOK)
@@ -15,13 +16,33 @@ export class WebhookProcessor extends WorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    @InjectQueue(QUEUE_NAMES.DLQ) private readonly dlqQueue: Queue<DlqJob>,
   ) {
     super();
   }
 
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error): void {
+    if (!job) return;
+    const maxAttempts = (job.opts.attempts as number | undefined) ?? 3;
+    if (job.attemptsMade < maxAttempts) return;
+
+    this.dlqQueue
+      .add('dead-letter', {
+        originalQueue: QUEUE_NAMES.WEBHOOK,
+        jobId: String(job.id),
+        jobName: job.name,
+        data: job.data,
+        error: error.message,
+        exhaustedAt: new Date().toISOString(),
+      } satisfies DlqJob)
+      .catch((e: Error) => this.logger.error('Failed to publish to DLQ:', e.message));
+  }
+
   async process(job: Job<WebhookJob>): Promise<void> {
-    const { event, data } = job.data;
-    this.logger.log(`Processing Paystack webhook: ${event}`);
+    const { event, data, correlationId } = job.data;
+    const tag = correlationId ? ` [cid:${correlationId}]` : '';
+    this.logger.log(`Processing Paystack webhook: ${event}${tag}`);
     await this.handlePaystackEvent(event, data);
   }
 
@@ -82,6 +103,17 @@ export class WebhookProcessor extends WorkerHost {
     if (existing) return; // Idempotent
 
     const amount = (data['amount'] as number) ?? 0;
+
+    // Guard against webhook payload tampering or gateway inconsistencies —
+    // the charged amount must match the plan the donor agreed to.
+    if (BigInt(amount) !== recurringPlan.amountKobo) {
+      this.logger.error(
+        `Subscription charge amount mismatch — plan: ${recurringPlan.id}, ` +
+          `expected: ${recurringPlan.amountKobo}, got: ${amount}. Skipping donation record.`,
+      );
+      return;
+    }
+
     await this.prisma.donation.create({
       data: {
         campaignId: recurringPlan.campaignId,

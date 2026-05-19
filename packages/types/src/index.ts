@@ -106,6 +106,7 @@ export enum EmailJobType {
   PASSWORD_RESET = 'PASSWORD_RESET',
   WITHDRAWAL_REQUESTED = 'WITHDRAWAL_REQUESTED',
   WITHDRAWAL_REJECTED = 'WITHDRAWAL_REJECTED',
+  SECURITY_ALERT = 'SECURITY_ALERT',
 }
 
 // ─── Shared Interfaces ─────────────────────────────────────────────────────────
@@ -146,6 +147,7 @@ export interface EmailJob {
   type: EmailJobType;
   to: string;
   payload: Record<string, unknown>;
+  correlationId?: string;
 }
 
 export interface WebhookJob {
@@ -153,4 +155,5 @@ export interface WebhookJob {
   event: string;
   data: Record<string, unknown>;
   receivedAt: string;
+  correlationId?: string;
 }

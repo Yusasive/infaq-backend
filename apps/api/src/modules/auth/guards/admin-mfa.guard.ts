@@ -21,10 +21,13 @@ export class AdminMfaGuard implements CanActivate {
     const dbUser = await this.prisma.user.findUnique({ where: { id: user.sub } });
     if (!dbUser) throw new ForbiddenException('User not found');
 
-    // If MFA is enabled, the presence of valid JWT after the MFA step is sufficient
-    // The temp-token flow ensures MFA was completed before full token issuance
-    if (dbUser.mfaEnabled && !dbUser.mfaSecret) {
-      throw new ForbiddenException('MFA setup required for admin accounts');
+    // Every admin must have MFA enabled. The temp-token login flow ensures the TOTP
+    // was validated before a full access token was issued, so a valid JWT here means
+    // MFA was already passed — we just guard against accounts that skipped setup.
+    if (!dbUser.mfaEnabled) {
+      throw new ForbiddenException(
+        'Admin accounts must have MFA enabled. Complete MFA setup at POST /auth/mfa/setup before accessing admin endpoints.',
+      );
     }
 
     return true;

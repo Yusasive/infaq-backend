@@ -61,10 +61,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async delPattern(pattern: string): Promise<void> {
     try {
-      const keys = await this.client.keys(pattern);
-      if (keys.length > 0) {
-        await this.client.del(...keys);
-      }
+      let cursor = '0';
+      do {
+        const [next, keys] = await this.client.scan(cursor, 'MATCH', pattern, 'COUNT', '100');
+        cursor = next;
+        if (keys.length > 0) {
+          await this.client.del(...keys);
+        }
+      } while (cursor !== '0');
     } catch (err) {
       this.logger.error(`Redis delPattern error for ${pattern}:`, (err as Error).message);
     }
@@ -90,15 +94,34 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getKeys(pattern: string): Promise<string[]> {
+    const result: string[] = [];
     try {
-      return await this.client.keys(pattern);
+      let cursor = '0';
+      do {
+        const [next, keys] = await this.client.scan(cursor, 'MATCH', pattern, 'COUNT', '100');
+        cursor = next;
+        result.push(...keys);
+      } while (cursor !== '0');
     } catch (err) {
       this.logger.error(`Redis keys error for pattern ${pattern}:`, (err as Error).message);
-      return [];
     }
+    return result;
   }
 
   async setJson<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
     await this.set(key, JSON.stringify(value), ttlSeconds);
+  }
+
+  // ── User-level revocation fence ──────────────────────────────────────────────
+  // Lets invalidateAllUserTokens also fence off existing access tokens without
+  // individually blacklisting each JTI. Any token whose iat < fence is rejected.
+
+  async setUserRevocationFence(userId: string, ttlSeconds = 86400): Promise<void> {
+    await this.set(`user:revoked:${userId}`, Math.floor(Date.now() / 1000).toString(), ttlSeconds);
+  }
+
+  async getUserRevocationFence(userId: string): Promise<number | null> {
+    const val = await this.get(`user:revoked:${userId}`);
+    return val ? parseInt(val, 10) : null;
   }
 }

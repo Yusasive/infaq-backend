@@ -1,0 +1,125 @@
+# Withdrawals
+
+Base path: `/api/v1/admin/withdrawals`
+
+All endpoints require:
+
+- Bearer token (required)
+- Role: `ADMIN` or `SUPER_ADMIN`
+- MFA verified session
+
+---
+
+## POST `/admin/withdrawals`
+
+Create a withdrawal request for a campaign.
+
+**Request Body**
+
+| Field         | Type   | Required | Description                    |
+| ------------- | ------ | -------- | ------------------------------ |
+| `campaignId`  | string | true     | Target campaign ID             |
+| `amountKobo`  | number | true     | Amount in kobo, min 1          |
+| `milestoneId` | string | false    | Link withdrawal to a milestone |
+| `notes`       | string | false    | Internal notes                 |
+
+**Response** `201`
+
+```json
+{
+  "success": true,
+  "data": { "id": "...", "status": "PENDING", "amountKobo": 500000 }
+}
+```
+
+---
+
+## GET `/admin/withdrawals`
+
+List all withdrawal requests, optionally filtered by status.
+
+**Query Params**
+
+| Param    | Type                    | Required | Description      |
+| -------- | ----------------------- | -------- | ---------------- |
+| `page`   | number                  | false    | Default: `1`     |
+| `limit`  | number                  | false    | Default: `20`    |
+| `status` | enum `WithdrawalStatus` | false    | Filter by status |
+
+**Response** `200`
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [
+      { "id": "...", "status": "PENDING", "amountKobo": 500000, "campaign": { "title": "..." } }
+    ],
+    "total": 10
+  }
+}
+```
+
+---
+
+## PATCH `/admin/withdrawals/:id/approve`
+
+Approve a withdrawal request and initiate a Paystack transfer.
+
+**Path Params**
+
+| Param | Description           |
+| ----- | --------------------- |
+| `id`  | Withdrawal request ID |
+
+**Request Body**
+
+| Field   | Type   | Required |
+| ------- | ------ | -------- |
+| `notes` | string | false    |
+
+**Response** `200`
+
+```json
+{
+  "success": true,
+  "data": { "id": "...", "status": "APPROVED", "transferCode": "TRF_..." }
+}
+```
+
+---
+
+## PATCH `/admin/withdrawals/:id/reject`
+
+Reject a withdrawal request.
+
+**Path Params**
+
+| Param | Description           |
+| ----- | --------------------- |
+| `id`  | Withdrawal request ID |
+
+**Request Body**
+
+| Field             | Type   | Required | Description       |
+| ----------------- | ------ | -------- | ----------------- |
+| `rejectionReason` | string | true     | Min 20 characters |
+
+**Response** `200`
+
+```json
+{
+  "success": true,
+  "data": { "id": "...", "status": "REJECTED" }
+}
+```
+
+---
+
+## Withdrawal Status Flow
+
+```
+PENDING → APPROVED → PROCESSING → COMPLETED
+        ↘ REJECTED
+                              ↘ FAILED / REVERSED
+```
