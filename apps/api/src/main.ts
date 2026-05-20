@@ -85,7 +85,7 @@ async function bootstrap() {
   app.useGlobalInterceptors(new LoggingInterceptor(), new ResponseTransformInterceptor());
 
   // ── Swagger (development only) ────────────────────────────────────────────
-  if (nodeEnv === 'development') {
+  if (nodeEnv === 'development' || configService.get('ENABLE_SWAGGER') === 'true') {
     const config = new DocumentBuilder()
       .setTitle('infaq.ng API')
       .setDescription('Shariah-Compliant Donation Crowdfunding Platform API')

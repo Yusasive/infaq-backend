@@ -80,6 +80,9 @@ services:
       - key: API_URL
         sync: false
 
+      - key: ENABLE_SWAGGER
+        value: "true"
+
       # ── Static config ─────────────────────────────────────────────────────
       - key: CLOUDINARY_PRIVATE_FOLDER
         value: campaigns/documents/private
