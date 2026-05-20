@@ -10,7 +10,13 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiCreatedResponse,
+} from '@nestjs/swagger';
 import { WithdrawalStatus } from '@prisma/client';
 
 import { WithdrawalsService } from './withdrawals.service';
@@ -37,12 +43,38 @@ export class WithdrawalsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create withdrawal request for a campaign' })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', status: 'PENDING', amountKobo: 500000 },
+      },
+    },
+  })
   create(@CurrentUser() user: JwtPayload, @Body() dto: CreateWithdrawalDto) {
     return this.withdrawalsService.create(user.sub, dto);
   }
 
   @Get()
   @ApiOperation({ summary: 'List all withdrawal requests (filterable by status)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              status: 'PENDING',
+              amountKobo: 500000,
+              campaign: { title: '1000 Quran Donation Rally' },
+            },
+          ],
+          total: 1,
+        },
+      },
+    },
+  })
   findAll(
     @Query('page') page = 1,
     @Query('limit') limit = 20,
@@ -53,6 +85,14 @@ export class WithdrawalsController {
 
   @Patch(':id/approve')
   @ApiOperation({ summary: 'Approve withdrawal and initiate Paystack transfer' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', status: 'APPROVED', transferRef: 'SA-ACCT_xxxxxxxxxxxx' },
+      },
+    },
+  })
   approve(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
@@ -63,6 +103,14 @@ export class WithdrawalsController {
 
   @Patch(':id/reject')
   @ApiOperation({ summary: 'Reject withdrawal request' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', status: 'REJECTED' },
+      },
+    },
+  })
   reject(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,

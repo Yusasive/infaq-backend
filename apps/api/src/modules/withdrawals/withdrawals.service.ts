@@ -139,7 +139,11 @@ export class WithdrawalsService {
   ) {
     const withdrawal = await this.prisma.withdrawal.findUnique({
       where: { id: withdrawalId },
-      include: { campaign: { include: { bankDetails: true } } },
+      include: {
+        campaign: {
+          include: { bankDetails: true },
+        },
+      },
     });
 
     if (!withdrawal) throw new NotFoundException('Withdrawal not found');
@@ -158,26 +162,54 @@ export class WithdrawalsService {
       throw new BadRequestException('Campaign has no bank details');
     }
 
-    const accountNumber = decrypt(
-      withdrawal.campaign.bankDetails.accountNumber,
-      this.config.getOrThrow('ENCRYPTION_KEY'),
-    );
+    let transferRef: string;
 
-    // Create Paystack transfer recipient
-    const { recipientCode } = await this.paystack.createTransferRecipient({
-      accountNumber,
-      bankCode: withdrawal.campaign.bankDetails.bankCode,
-      name: withdrawal.campaign.bankDetails.accountName,
-    });
+    if (withdrawal.campaign.subaccountCode) {
+      // Subaccount model: trigger settlement by switching the subaccount from manual
+      // to auto settlement schedule. Paystack will disburse the accumulated balance
+      // to the campaign's registered bank account on the next settlement cycle (T+1).
+      await this.paystack.updateSubaccount(withdrawal.campaign.subaccountCode, {
+        settlementSchedule: 'auto',
+      });
+      transferRef = `SA-${withdrawal.campaign.subaccountCode}`;
+      this.logger.log(
+        `Settlement triggered for campaign ${withdrawal.campaign.id} ` +
+          `via subaccount ${withdrawal.campaign.subaccountCode}`,
+      );
+    } else {
+      // Legacy model: transfer directly from main Paystack balance.
+      // Used for campaigns approved before subaccounts were introduced.
+      const accountNumber = decrypt(
+        withdrawal.campaign.bankDetails.accountNumber,
+        this.config.getOrThrow('ENCRYPTION_KEY'),
+      );
 
-    const reference = `WD-${createId()}`;
+      const paystackBalance = await this.paystack.getBalance('NGN');
+      if (paystackBalance < Number(withdrawal.amountKobo)) {
+        this.logger.error(
+          `Insufficient Paystack balance for withdrawal ${withdrawalId}: ` +
+            `needed ${withdrawal.amountKobo} kobo, available ${paystackBalance} kobo`,
+        );
+        throw new BadRequestException(
+          'Insufficient platform balance to process this withdrawal. Please contact the administrator.',
+        );
+      }
 
-    const { transferCode } = await this.paystack.initiateTransfer({
-      amount: Number(withdrawal.amountKobo),
-      reference,
-      recipientCode,
-      reason: `Withdrawal for campaign: ${withdrawal.campaign.title}`,
-    });
+      const { recipientCode } = await this.paystack.createTransferRecipient({
+        accountNumber,
+        bankCode: withdrawal.campaign.bankDetails.bankCode,
+        name: withdrawal.campaign.bankDetails.accountName,
+      });
+
+      const { transferCode } = await this.paystack.initiateTransfer({
+        amount: Number(withdrawal.amountKobo),
+        reference: `WD-${createId()}`,
+        recipientCode,
+        reason: `Withdrawal for campaign: ${withdrawal.campaign.title}`,
+      });
+
+      transferRef = transferCode;
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const w = await tx.withdrawal.update({
@@ -185,7 +217,7 @@ export class WithdrawalsService {
         data: {
           status: WithdrawalStatus.APPROVED,
           approvedById: actorId,
-          transferRef: transferCode,
+          transferRef,
           notes: dto.notes,
         },
       });

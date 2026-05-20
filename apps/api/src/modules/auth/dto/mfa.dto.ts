@@ -11,3 +11,10 @@ export class VerifyMfaDto {
   @Length(6, 6)
   totpCode: string;
 }
+
+export class ConfirmMfaDto {
+  @ApiProperty({ example: '123456', description: '6-digit TOTP code from authenticator app' })
+  @IsString()
+  @Length(6, 6)
+  totpCode: string;
+}

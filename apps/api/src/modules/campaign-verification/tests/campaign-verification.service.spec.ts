@@ -7,6 +7,7 @@ import { CampaignVerificationService } from '../campaign-verification.service';
 import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { PaystackService } from '../../payments/paystack.service';
 
 const mockCampaign = {
   id: 'cmp_123',
@@ -29,17 +30,25 @@ describe('CampaignVerificationService', () => {
   let redis: DeepMockProxy<RedisService>;
   let notifications: DeepMockProxy<NotificationsService>;
   let config: DeepMockProxy<ConfigService>;
+  let paystack: DeepMockProxy<PaystackService>;
 
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
     redis = mockDeep<RedisService>();
     notifications = mockDeep<NotificationsService>();
     config = mockDeep<ConfigService>();
+    paystack = mockDeep<PaystackService>();
 
     config.get.mockReturnValue(3);
     config.getOrThrow.mockReturnValue('http://localhost:3000');
 
-    service = new CampaignVerificationService(prisma as any, redis, notifications, config);
+    service = new CampaignVerificationService(
+      prisma as any,
+      redis,
+      notifications,
+      config,
+      paystack,
+    );
   });
 
   describe('transitionStatus', () => {

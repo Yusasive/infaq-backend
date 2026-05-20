@@ -14,75 +14,85 @@ import { Type } from 'class-transformer';
 import { CauseType, GivingType, RecipientType, UrgencyLevel } from '@prisma/client';
 
 export class CreateCampaignDto {
-  @ApiProperty()
+  @ApiProperty({ example: 'Help Rebuild Masjid Al-Noor' })
   @IsString()
   @MinLength(10)
   @MaxLength(200)
   title: string;
 
-  @ApiProperty()
+  @ApiProperty({ example: 'Support the reconstruction of our community masjid after the fire.' })
   @IsString()
   @MinLength(10)
   @MaxLength(300)
   tagline: string;
 
-  @ApiProperty({ description: 'Rich text HTML (min 100 chars)' })
+  @ApiProperty({
+    description: 'Rich text HTML (min 100 chars)',
+    example:
+      '<p>Assalamu Alaikum. Masjid Al-Noor has been the heart of our community for over 30 years. Last month, a devastating fire destroyed a large portion of the prayer hall. We are seeking your generous donations to rebuild this sacred space. Every kobo raised goes directly to construction costs.</p>',
+  })
   @IsString()
   @MinLength(100)
   story: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ example: 'Verified by Sheikh Abdullah.' })
   @IsOptional()
   @IsString()
   @MaxLength(1000)
   shaykhNote?: string;
 
-  @ApiProperty({ enum: CauseType })
+  @ApiProperty({ enum: CauseType, example: CauseType.MASJID })
   @IsEnum(CauseType)
   causeType: CauseType;
 
-  @ApiProperty({ enum: GivingType })
+  @ApiProperty({ enum: GivingType, example: GivingType.SADAQAH })
   @IsEnum(GivingType)
   givingType: GivingType;
 
-  @ApiPropertyOptional({ default: false })
+  @ApiPropertyOptional({ default: false, example: false })
   @IsOptional()
   @IsBoolean()
   isZakatEligible?: boolean;
 
-  @ApiPropertyOptional({ description: 'Required if isZakatEligible = true, min 50 chars' })
+  @ApiPropertyOptional({
+    description: 'Required if isZakatEligible = true, min 50 chars',
+    example: 'This campaign qualifies for Zakat as it supports individuals in dire need.',
+  })
   @IsOptional()
   @IsString()
   @MinLength(50)
   zakatJustification?: string;
 
-  @ApiProperty({ description: 'Goal amount in kobo (e.g. 5000000000 = ₦50,000,000)' })
+  @ApiProperty({
+    description: 'Goal amount in kobo (₦1 = 100 kobo)',
+    example: 5000000000,
+  })
   @IsInt()
   @Min(5000000)
   @Type(() => Number)
   goalAmountKobo: number;
 
-  @ApiPropertyOptional({ default: 'NGN' })
+  @ApiPropertyOptional({ default: 'NGN', example: 'NGN' })
   @IsOptional()
   @IsString()
   currency?: string;
 
-  @ApiProperty({ enum: RecipientType })
+  @ApiProperty({ enum: RecipientType, example: RecipientType.CHARITY })
   @IsEnum(RecipientType)
   recipientType: RecipientType;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ example: 'Lagos, Nigeria' })
   @IsOptional()
   @IsString()
   @MaxLength(200)
   location?: string;
 
-  @ApiPropertyOptional({ enum: UrgencyLevel, default: 'NORMAL' })
+  @ApiPropertyOptional({ enum: UrgencyLevel, default: 'NORMAL', example: UrgencyLevel.HIGH })
   @IsOptional()
   @IsEnum(UrgencyLevel)
   urgencyLevel?: UrgencyLevel;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'ISO 8601 date string', example: '2026-12-31T23:59:59.000Z' })
   @IsOptional()
   @IsDateString()
   endDate?: string;

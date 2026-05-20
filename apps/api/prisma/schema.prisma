@@ -160,8 +160,9 @@ model Campaign {
   resubmissionCount Int            @default(0)
   maxResubmissions  Int            @default(3)
 
-  verifiedAt   DateTime?
-  verifiedById String?
+  verifiedAt     DateTime?
+  verifiedById   String?
+  subaccountCode String?
 
   createdById String
   createdAt   DateTime  @default(now())

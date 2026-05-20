@@ -37,6 +37,12 @@ export class DonationsService {
   async initiate(dto: InitiateDonationDto, donorId: string | null, ip: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: dto.campaignId, deletedAt: null },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        subaccountCode: true,
+      },
     });
 
     if (!campaign) throw new NotFoundException('Campaign not found');
@@ -44,6 +50,9 @@ export class DonationsService {
       throw new BadRequestException('Campaign is not currently accepting donations');
     }
 
+    if (!Number.isInteger(dto.amountKobo) || dto.amountKobo <= 0) {
+      throw new BadRequestException('amountKobo must be a positive integer');
+    }
     const amountKobo = BigInt(dto.amountKobo);
     const { netAmountKobo, feeCoveredKobo, totalChargedKobo } = calculateNetAmount(
       amountKobo,
@@ -92,6 +101,12 @@ export class DonationsService {
         campaignTitle: campaign.title,
         coverFee: dto.coverFee ?? false,
       },
+      // Attach campaign subaccount so Paystack tracks this transaction per campaign.
+      // bearer: 'account' means Infaq absorbs Paystack's transaction fee.
+      ...(campaign.subaccountCode && {
+        subaccount: campaign.subaccountCode,
+        bearer: 'account',
+      }),
     });
 
     return {
@@ -128,6 +143,18 @@ export class DonationsService {
       throw new BadRequestException('Payment verification failed');
     }
 
+    // The amount Paystack charged must match what we stored (amountKobo + any fee the
+    // donor opted to cover). A mismatch signals a tampered reference or a gateway bug.
+    const expectedKobo = Number(donation.amountKobo) + Number(donation.feeCoveredKobo);
+    if (verification.amount !== expectedKobo) {
+      this.logger.error(
+        `Amount mismatch on verify — ref: ${reference}, expected: ${expectedKobo}, got: ${verification.amount}`,
+      );
+      throw new BadRequestException(
+        'Payment amount does not match the expected donation amount. Please contact support.',
+      );
+    }
+
     const updated = await this.prisma.donation.update({
       where: { id: donation.id },
       data: { status: DonationStatus.SUCCESSFUL },
@@ -139,17 +166,22 @@ export class DonationsService {
     await this.redis.del('platform:stats');
     await this.redis.del('admin:dashboard:stats');
 
-    // Enqueue receipt
-    const email =
-      donation.donorEmail ??
-      (donation.donorId
-        ? (await this.prisma.user.findUnique({ where: { id: donation.donorId } }))?.email
-        : null);
-    if (email) {
-      const campaign = await this.prisma.campaign.findUnique({
+    // Enqueue receipt — parallelise the two lookups instead of chaining them
+    const [donorUser, campaign] = await Promise.all([
+      donation.donorId
+        ? this.prisma.user.findUnique({
+            where: { id: donation.donorId },
+            select: { email: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.campaign.findUnique({
         where: { id: donation.campaignId },
-      });
+        select: { title: true },
+      }),
+    ]);
 
+    const email = donation.donorEmail ?? donorUser?.email ?? null;
+    if (email) {
       await this.notifications.enqueueEmail({
         type: EmailJobType.DONATION_RECEIPT,
         to: email,
@@ -171,13 +203,20 @@ export class DonationsService {
     return { verified: true, donation: updated };
   }
 
-  // ── Public donation feed ────────────────────────────���─────────────────────
+  // ── Public donation feed ─────────────────────────────────────────────────
 
   async getDonationFeed(campaignId: string, page = 1, limit = 20) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true, goalAmountKobo: true, currency: true },
+    });
+
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
     const { skip, take } = paginate(page, limit);
     const where = { campaignId, status: DonationStatus.SUCCESSFUL };
 
-    const [donations, total] = await this.prisma.$transaction([
+    const [donations, total, aggregate, donorCount] = await this.prisma.$transaction([
       this.prisma.donation.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -194,21 +233,36 @@ export class DonationsService {
         },
       }),
       this.prisma.donation.count({ where }),
+      this.prisma.donation.aggregate({
+        where,
+        _sum: { netAmountKobo: true },
+      }),
+      this.prisma.donation.findMany({
+        where,
+        select: { donorId: true },
+        distinct: ['donorId'],
+      }),
     ]);
+
+    const totalRaisedKobo = aggregate._sum.netAmountKobo ?? 0n;
+    const goalAmountKobo = campaign.goalAmountKobo ?? 0n;
+
+    const summary = {
+      totalRaisedKobo: totalRaisedKobo.toString(),
+      goalAmountKobo: goalAmountKobo.toString(),
+      percentFunded: goalAmountKobo > 0n ? Number((totalRaisedKobo * 100n) / goalAmountKobo) : 0,
+      donorCount: donorCount.length,
+      currency: campaign.currency ?? 'NGN',
+    };
 
     // Apply visibility rules
     const sanitized = donations.map((d) => ({
       ...d,
       amountKobo: d.amountKobo.toString(),
-      donorName:
-        d.visibility === 'ANONYMOUS'
-          ? null
-          : d.visibility === 'PUBLIC_NAME_ONLY'
-            ? d.donorName
-            : d.donorName,
+      donorName: d.visibility === 'ANONYMOUS' ? 'Anonymous' : d.donorName,
     }));
 
-    return buildPaginatedResponse(sanitized, total, page, limit);
+    return { summary, ...buildPaginatedResponse(sanitized, total, page, limit) };
   }
 
   // ── My donation history ───────────────────────────────────────────────────

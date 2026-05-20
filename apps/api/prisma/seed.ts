@@ -163,7 +163,7 @@ async function main() {
 
   const campaigner = await prisma.user.upsert({
     where: { email: 'campaigner@infaq.ng' },
-    update: {},
+    update: { isCampaigner: true },
     create: {
       email: 'campaigner@infaq.ng',
       passwordHash: await bcrypt.hash('Campaigner@123', 12),

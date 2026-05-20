@@ -1,10 +1,11 @@
-import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Processor, WorkerHost, OnWorkerEvent, InjectQueue } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import { Job } from 'bullmq';
+import { Job, Queue } from 'bullmq';
 import * as nodemailer from 'nodemailer';
 import { ConfigService } from '@nestjs/config';
 import { EmailJob, EmailJobType } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue.constants';
+import { DlqJob } from './dlq.processor';
 
 type TemplateResult = { subject: string; html: string };
 
@@ -14,23 +15,27 @@ export class EmailProcessor extends WorkerHost {
   private readonly transporter: nodemailer.Transporter;
   private readonly from: string;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    @InjectQueue(QUEUE_NAMES.DLQ) private readonly dlqQueue: Queue<DlqJob>,
+  ) {
     super();
-    this.from = config.get<string>('EMAIL_FROM', 'noreply@infaq.ng');
+    this.from = this.config.get<string>('EMAIL_FROM', 'noreply@infaq.ng');
     this.transporter = nodemailer.createTransport({
-      host: config.getOrThrow<string>('SMTP_HOST'),
-      port: config.get<number>('SMTP_PORT', 587),
-      secure: config.get<string>('SMTP_PORT', '587') === '465',
+      host: this.config.getOrThrow<string>('SMTP_HOST'),
+      port: this.config.get<number>('SMTP_PORT', 587),
+      secure: this.config.get<string>('SMTP_PORT', '587') === '465',
       auth: {
-        user: config.getOrThrow<string>('SMTP_USER'),
-        pass: config.getOrThrow<string>('SMTP_PASS'),
+        user: this.config.getOrThrow<string>('SMTP_USER'),
+        pass: this.config.getOrThrow<string>('SMTP_PASS'),
       },
     });
   }
 
   async process(job: Job<EmailJob>): Promise<void> {
-    const { type, to, payload } = job.data;
-    this.logger.log(`Processing email job: ${type} → ${to}`);
+    const { type, to, payload, correlationId } = job.data;
+    const tag = correlationId ? ` [cid:${correlationId}]` : '';
+    this.logger.log(`Processing email job: ${type} → ${to}${tag}`);
 
     try {
       const { subject, html } = this.renderTemplate(type, payload);
@@ -241,10 +246,48 @@ export class EmailProcessor extends WorkerHost {
 </html>`;
   }
 
+  // ── Dead-letter routing ───────────────────────────────────────────────────
+
+  @OnWorkerEvent('failed')
+  onFailed(job: Job | undefined, error: Error): void {
+    if (!job) return;
+    const maxAttempts = (job.opts.attempts as number | undefined) ?? 3;
+    if (job.attemptsMade < maxAttempts) return;
+
+    const payload: DlqJob = {
+      originalQueue: QUEUE_NAMES.EMAIL,
+      jobId: String(job.id),
+      jobName: job.name,
+      data: job.data,
+      error: error.message,
+      exhaustedAt: new Date().toISOString(),
+    };
+
+    this.dlqQueue
+      .add('dead-letter', payload)
+      .catch((e: Error) => this.logger.error('Failed to publish to DLQ:', e.message));
+  }
+
+  // ── HTML escaping ─────────────────────────────────────────────────────────
+
+  private escapeHtml(s: string): string {
+    return s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#x27;');
+  }
+
   // ── Template router ───────────────────────────────────────────────────────
 
   private renderTemplate(type: EmailJobType, payload: Record<string, unknown>): TemplateResult {
-    const p = payload as Record<string, string>;
+    // Escape all string values from the payload before they reach HTML templates.
+    // Prevents XSS from user-supplied fields like donorName, campaignTitle, reason, etc.
+    const p: Record<string, string> = {};
+    for (const [k, v] of Object.entries(payload)) {
+      p[k] = typeof v === 'string' ? this.escapeHtml(v) : String(v ?? '');
+    }
 
     switch (type) {
       // ── Account ──────────────────────────────────────────────────────────
@@ -494,6 +537,28 @@ export class EmailProcessor extends WorkerHost {
               ? { label: 'View Campaign Dashboard', url: p.campaignUrl, color: '#B45309' }
               : undefined,
             note: `Contact our support team if you need further clarification on this decision.`,
+          }),
+        };
+
+      // ── Security ──────────────────────────────────────────────────────────
+
+      case EmailJobType.SECURITY_ALERT:
+        return {
+          subject: '⚠️ Security alert — your infaq.ng sessions were terminated',
+          html: this.buildEmail({
+            heading: 'Security alert: unusual activity detected',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `We detected an attempt to reuse an already-expired session token on your infaq.ng account. As a precaution, <strong>all active sessions have been signed out immediately</strong>.`,
+              `If this was you (for example, you were using an old browser tab), no further action is needed — simply log in again.`,
+              `If you did <strong>not</strong> initiate this, your credentials may have been compromised. We strongly recommend you log in and change your password right away.`,
+            ],
+            cta: {
+              label: 'Secure My Account',
+              url: p.loginUrl ?? 'https://infaq.ng/login',
+              color: '#DC2626',
+            },
+            note: `This alert was triggered automatically. infaq.ng will never ask for your password by email.`,
           }),
         };
 
