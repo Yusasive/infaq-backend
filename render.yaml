@@ -19,9 +19,8 @@ services:
       NODE_ENV=development pnpm install --frozen-lockfile --ignore-scripts &&
       pnpm --filter @infaq/types run build &&
       pnpm --filter @infaq/api run prisma:generate &&
-      pnpm run build &&
-      cd apps/api && npx tsc --project tsconfig.seed.json
-    startCommand: pnpm --filter @infaq/api run prisma:deploy && node apps/api/dist/seed/prisma/seed.js && node apps/api/dist/main
+      pnpm run build
+    startCommand: pnpm --filter @infaq/api run prisma:deploy && pnpm --filter @infaq/api run prisma:seed && node apps/api/dist/main
     autoDeploy: true
     healthCheckPath: /api/v1/health
     envVars:
