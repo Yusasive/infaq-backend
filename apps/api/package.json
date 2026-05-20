@@ -18,6 +18,7 @@
     "prisma:migrate": "prisma migrate dev --schema=./prisma/schema.prisma",
     "prisma:deploy": "prisma migrate deploy --schema=./prisma/schema.prisma",
     "prisma:seed": "ts-node --project tsconfig.seed.json --transpile-only prisma/seed.ts",
+    "prisma:seed:prod": "node -e \"require('./dist/seed/prisma/seed.js')\"",
     "clean": "rm -rf dist"
   },
   "dependencies": {

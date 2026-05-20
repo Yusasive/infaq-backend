@@ -1,9 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
+    "outDir": "./dist/seed",
     "baseUrl": "./",
     "paths": {
-      "@infaq/types": ["../../packages/types/src"]
+      "@infaq/types": ["../../packages/types/dist"]
     }
   },
   "include": ["prisma/seed.ts"],
