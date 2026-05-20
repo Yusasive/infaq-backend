@@ -12,7 +12,14 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiBearerAuth,
+  ApiQuery,
+  ApiOkResponse,
+  ApiCreatedResponse,
+} from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
 
@@ -37,6 +44,19 @@ export class DonationsController {
   @Throttle({ donation: { limit: 10, ttl: 60000 } })
   @UseInterceptors(IdempotencyInterceptor)
   @ApiOperation({ summary: 'Initiate a donation and get payment access code' })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          donationId: 'cuid_example',
+          reference: 'INF-abc123xyz456',
+          authorizationUrl: 'https://checkout.paystack.com/abc123xyz456',
+          accessCode: 'abc123xyz456',
+        },
+      },
+    },
+  })
   initiate(@Body() dto: InitiateDonationDto, @Req() req: Request & { user?: JwtPayload }) {
     const ip = (req.headers['x-forwarded-for'] as string) ?? req.ip ?? '';
     const donorId = req.user?.sub ?? null;
@@ -47,13 +67,69 @@ export class DonationsController {
   @Post('donations/verify/:reference')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify payment with gateway (server-side)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          status: 'SUCCESSFUL',
+          amountKobo: 500000,
+          netAmountKobo: 500000,
+          currency: 'NGN',
+          gatewayReference: 'INF-abc123xyz456',
+        },
+      },
+    },
+  })
   verify(@Param('reference') reference: string) {
     return this.donationsService.verify(reference);
   }
 
   @Public()
   @Get('campaigns/:id/donations')
-  @ApiOperation({ summary: 'Public donation feed for a campaign (respects visibility)' })
+  @ApiOperation({
+    summary: 'Public donation feed for a campaign',
+    description:
+      'Returns total raised, goal, percent funded, donor count, and paginated donation history. Respects donor visibility settings.',
+  })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          summary: {
+            totalRaisedKobo: 25000000,
+            goalAmountKobo: 250000000,
+            percentFunded: 10,
+            donorCount: 12,
+            currency: 'NGN',
+          },
+          items: [
+            {
+              id: 'cuid_example',
+              donorName: 'Yusuf A.',
+              amountKobo: 500000,
+              message: 'May Allah accept it.',
+              createdAt: '2026-05-20T12:00:00.000Z',
+            },
+            {
+              id: 'cuid_example2',
+              donorName: 'Anonymous',
+              amountKobo: 1000000,
+              message: null,
+              createdAt: '2026-05-19T10:00:00.000Z',
+            },
+          ],
+          total: 12,
+          page: 1,
+          limit: 20,
+        },
+      },
+    },
+  })
   getDonationFeed(@Param('id') id: string, @Query('page') page = 1, @Query('limit') limit = 20) {
     return this.donationsService.getDonationFeed(id, Number(page), Number(limit));
   }
@@ -61,6 +137,25 @@ export class DonationsController {
   @Get('me/donations')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Authenticated donor donation history' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              amountKobo: 500000,
+              status: 'SUCCESSFUL',
+              campaign: { title: '1000 Quran Donation Rally', slug: '1000-quran-donation-rally' },
+              createdAt: '2026-05-20T12:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      },
+    },
+  })
   getMyDonations(
     @CurrentUser() user: JwtPayload,
     @Query('page') page = 1,
@@ -72,6 +167,14 @@ export class DonationsController {
   @Get('me/donations/stats')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Get donation statistics for authenticated donor' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { totalDonatedKobo: 1500000, donationCount: 3, campaignCount: 2 },
+      },
+    },
+  })
   getMyStats(@CurrentUser() user: JwtPayload) {
     return this.donationsService.getMyStats(user.sub);
   }
@@ -79,6 +182,22 @@ export class DonationsController {
   @Get('me/recurring')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'List all recurring donation plans for the authenticated donor' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_example',
+            amountKobo: 500000,
+            status: 'ACTIVE',
+            campaign: { title: '1000 Quran Donation Rally', slug: '1000-quran-donation-rally' },
+            createdAt: '2026-05-20T12:00:00.000Z',
+          },
+        ],
+      },
+    },
+  })
   getMyPlans(@CurrentUser() user: JwtPayload) {
     return this.donationsService.getMyPlans(user.sub);
   }
@@ -86,6 +205,14 @@ export class DonationsController {
   @Patch('me/recurring/:planId')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Pause, resume, or cancel recurring donation plan' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', status: 'PAUSED' },
+      },
+    },
+  })
   manageRecurring(
     @Param('planId') planId: string,
     @CurrentUser() user: JwtPayload,
@@ -97,6 +224,14 @@ export class DonationsController {
   @Get('me/donations/:id/receipt-token')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Generate a time-limited receipt access token' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { token: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...' },
+      },
+    },
+  })
   getReceiptToken(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.donationsService.getReceiptToken(id, user.sub);
   }
@@ -111,6 +246,26 @@ export class DonationsController {
     name: 'token',
     required: false,
     description: '15-minute signed token from receipt email',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          reference: 'INF-abc123xyz456',
+          amountKobo: 500000,
+          netAmountKobo: 500000,
+          currency: 'NGN',
+          status: 'SUCCESSFUL',
+          donorName: 'Yusuf Abdullahi',
+          donorEmail: 'donor@example.com',
+          message: 'May Allah accept it.',
+          campaign: { title: '1000 Quran Donation Rally', slug: '1000-quran-donation-rally' },
+          createdAt: '2026-05-20T12:00:00.000Z',
+        },
+      },
+    },
   })
   getReceipt(
     @Param('id') id: string,

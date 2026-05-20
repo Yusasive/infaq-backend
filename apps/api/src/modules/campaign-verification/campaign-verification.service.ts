@@ -10,6 +10,8 @@ import { Campaign, CampaignStatus, ReviewAction, Prisma } from '@prisma/client';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PaystackService } from '../payments/paystack.service';
+import { decrypt } from '../../common/utils/crypto.util';
 import { EmailJobType } from '@infaq/types';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 
@@ -50,6 +52,7 @@ export class CampaignVerificationService {
     private readonly redis: RedisService,
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
+    private readonly paystack: PaystackService,
   ) {}
 
   /**
@@ -81,8 +84,23 @@ export class CampaignVerificationService {
       await this.checkConcurrentReview(campaign, actorId);
     }
 
+    // Provision Paystack subaccount the first time a campaign goes LIVE.
+    // This happens outside the Prisma transaction because it is an external API call.
+    // If the Prisma transaction later fails, the orphaned Paystack subaccount is harmless
+    // and will be created fresh on the next approval attempt.
+    let subaccountCode: string | undefined;
+    if (targetStatus === CampaignStatus.LIVE && !campaign.subaccountCode) {
+      subaccountCode = await this.provisionSubaccount(campaign);
+    }
+
     const reviewAction = this.resolveReviewAction(campaign.status, targetStatus);
-    const campaignUpdate = this.buildCampaignUpdate(campaign, targetStatus, actorId, options);
+    const campaignUpdate = this.buildCampaignUpdate(
+      campaign,
+      targetStatus,
+      actorId,
+      options,
+      subaccountCode,
+    );
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.campaign.update({ where: { id: campaignId }, data: campaignUpdate }),
@@ -185,11 +203,41 @@ export class CampaignVerificationService {
     }
   }
 
+  private async provisionSubaccount(campaign: Campaign): Promise<string> {
+    const bankDetails = await this.prisma.campaignBankDetail.findUnique({
+      where: { campaignId: campaign.id },
+    });
+
+    if (!bankDetails) {
+      throw new BadRequestException('Campaign must have verified bank details before going LIVE');
+    }
+
+    const accountNumber = decrypt(
+      bankDetails.accountNumber,
+      this.config.getOrThrow('ENCRYPTION_KEY'),
+    );
+
+    const platformFeePercent = this.config.get<number>('PLATFORM_FEE_PERCENT', 0);
+
+    const { subaccountCode } = await this.paystack.createSubaccount({
+      businessName: campaign.title,
+      bankCode: bankDetails.bankCode,
+      accountNumber,
+      percentageCharge: platformFeePercent,
+      description: `Infaq campaign: ${campaign.title}`,
+      settlementSchedule: 'manual',
+    });
+
+    this.logger.log(`Subaccount created for campaign ${campaign.id}: ${subaccountCode}`);
+    return subaccountCode;
+  }
+
   private buildCampaignUpdate(
     campaign: Campaign,
     targetStatus: CampaignStatus,
     actorId: string,
     options: TransitionOptions,
+    subaccountCode?: string,
   ): Prisma.CampaignUpdateInput {
     const base: Prisma.CampaignUpdateInput = { status: targetStatus };
     const maxResubmissions = this.config.get<number>('MAX_CAMPAIGN_RESUBMISSIONS', 3);
@@ -204,6 +252,7 @@ export class CampaignVerificationService {
           verifiedAt: new Date(),
           verifiedById: actorId,
           reviewedAt: new Date(),
+          ...(subaccountCode && { subaccountCode }),
         };
 
       case CampaignStatus.REJECTED: {

@@ -6,7 +6,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse } from '@nestjs/swagger';
 import { IsEnum, IsOptional, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
@@ -39,6 +39,22 @@ export class UploadsController {
   @Post('signed-url')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Generate a Cloudinary signed upload URL' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          url: 'https://api.cloudinary.com/v1_1/ddxssowqb/image/upload',
+          signature: 'abc123signature',
+          timestamp: 1716211200,
+          cloudName: 'ddxssowqb',
+          apiKey: '945897525253976',
+          folder: 'campaigns/covers',
+          resourceType: 'image',
+        },
+      },
+    },
+  })
   async getSignedUrl(@Body() dto: SignedUrlRequestDto, @CurrentUser() user: JwtPayload) {
     const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
 

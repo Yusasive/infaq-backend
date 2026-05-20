@@ -9,7 +9,13 @@ import {
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiOkResponse,
+  ApiUnauthorizedResponse,
+  ApiHeader,
+} from '@nestjs/swagger';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Request } from 'express';
@@ -32,7 +38,20 @@ export class WebhooksController {
   @Public()
   @Post('paystack')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Paystack webhook receiver (HMAC-SHA512 verified)' })
+  @ApiOperation({
+    summary: 'Paystack webhook receiver (HMAC-SHA512 verified)',
+    description:
+      'Intended for Paystack servers only. Verifies signature then enqueues event via BullMQ.',
+  })
+  @ApiHeader({
+    name: 'x-paystack-signature',
+    required: true,
+    description: 'HMAC-SHA512 of the raw request body',
+  })
+  @ApiOkResponse({ schema: { example: { received: true } } })
+  @ApiUnauthorizedResponse({
+    schema: { example: { statusCode: 401, message: 'Invalid webhook signature' } },
+  })
   async paystackWebhook(
     @Headers('x-paystack-signature') signature: string,
     @Req() req: RawBodyRequest<Request>,

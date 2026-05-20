@@ -109,7 +109,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   async setJson<T>(key: string, value: T, ttlSeconds?: number): Promise<void> {
-    await this.set(key, JSON.stringify(value), ttlSeconds);
+    await this.set(
+      key,
+      JSON.stringify(value, (_k, v) => {
+        if (typeof v === 'bigint') return v.toString();
+        return v;
+      }),
+      ttlSeconds,
+    );
   }
 
   // ── User-level revocation fence ──────────────────────────────────────────────

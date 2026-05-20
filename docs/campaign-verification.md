@@ -62,6 +62,14 @@ Assign the campaign to the current admin reviewer (`PENDING_REVIEW` → `UNDER_R
 
 Approve a campaign under review (`UNDER_REVIEW` → `LIVE`). Notifies the campaigner.
 
+**Side effects on approval:**
+
+- A **Paystack subaccount** is automatically created using the campaign's verified bank details. The `subaccountCode` is stored on the campaign and attached to all future donation transactions for gateway-level tracking.
+- Settlement schedule is set to `manual` — funds do not auto-disburse. Admin controls disbursement via the [withdrawal approval flow](./withdrawals.md).
+- The platform fee percentage (configured via `PLATFORM_FEE_PERCENT` env var, default `0`) is applied to the subaccount.
+
+> If the campaign already has a `subaccountCode` (e.g. a PAUSED campaign being resumed), subaccount creation is skipped and the existing code is reused.
+
 **Request Body**
 
 | Field  | Type   | Required | Description                                     |
@@ -73,7 +81,7 @@ Approve a campaign under review (`UNDER_REVIEW` → `LIVE`). Notifies the campai
 ```json
 {
   "success": true,
-  "data": { "status": "LIVE" }
+  "data": { "status": "LIVE", "subaccountCode": "ACCT_xxxxxxxxxxxx" }
 }
 ```
 

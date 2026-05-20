@@ -16,6 +16,7 @@ import { encrypt } from '../../common/utils/crypto.util';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { EmailJobType } from '@infaq/types';
 import { createHash } from 'crypto';
+import { PaystackService } from '../payments/paystack.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 import { UpdateCampaignDto, AddBankDetailDto, AddDocumentDto } from './dto/update-campaign.dto';
 import { QueryCampaignsDto, CampaignSortBy } from './dto/query-campaigns.dto';
@@ -29,6 +30,7 @@ export class CampaignsService {
     private readonly redis: RedisService,
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
+    private readonly paystack: PaystackService,
   ) {}
 
   // ── Public: List live campaigns ───────────────────────────────────────────
@@ -188,6 +190,11 @@ export class CampaignsService {
   async upsertBankDetails(campaignId: string, userId: string, dto: AddBankDetailDto) {
     await this.findOwned(campaignId, userId);
 
+    const { accountName } = await this.paystack.resolveAccountNumber(
+      dto.accountNumber,
+      dto.bankCode,
+    );
+
     const encryptedAccountNumber = encrypt(
       dto.accountNumber,
       this.config.getOrThrow('ENCRYPTION_KEY'),
@@ -200,12 +207,13 @@ export class CampaignsService {
         accountNumber: encryptedAccountNumber,
         bankCode: dto.bankCode,
         bankName: dto.bankName,
-        accountName: 'Pending verification',
+        accountName,
       },
       update: {
         accountNumber: encryptedAccountNumber,
         bankCode: dto.bankCode,
         bankName: dto.bankName,
+        accountName,
       },
     });
   }

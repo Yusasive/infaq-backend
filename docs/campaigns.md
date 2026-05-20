@@ -142,18 +142,33 @@ Update a `DRAFT` or `REJECTED` campaign.
 
 ## POST `/campaigns/:id/bank-details`
 
-Add or update bank details for a campaign.
+Add or update bank details for a campaign. The account number and bank code are validated live against Paystack — the real account name is resolved automatically and stored. If the account does not exist or the bank code is invalid, Paystack returns an error and the details are **not** saved.
 
 - Auth: Bearer token (required) — Campaigner, must own campaign
 
 **Request Body**
 
-| Field           | Type   | Required |
-| --------------- | ------ | -------- |
-| `accountNumber` | string | true     |
-| `bankCode`      | string | true     |
-| `bankName`      | string | true     |
-| `accountName`   | string | false    |
+| Field           | Type   | Required | Description                                       |
+| --------------- | ------ | -------- | ------------------------------------------------- |
+| `accountNumber` | string | true     | NUBAN account number                              |
+| `bankCode`      | string | true     | Paystack bank code (see `GET /banks` on Paystack) |
+| `bankName`      | string | true     | Display name for the bank                         |
+
+> `accountName` is no longer accepted from the client — it is resolved from Paystack and stored automatically.
+
+**Response** `200`
+
+```json
+{
+  "success": true,
+  "data": {
+    "campaignId": "...",
+    "bankName": "First Bank of Nigeria",
+    "accountName": "INFAQ CHARITY FOUNDATION",
+    "accountNumber": "[encrypted — not returned]"
+  }
+}
+```
 
 ---
 

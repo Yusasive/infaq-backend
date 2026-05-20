@@ -1,6 +1,6 @@
 import { PartialType } from '@nestjs/swagger';
 import { IsOptional, IsArray, IsString, MaxLength, ArrayMaxSize } from 'class-validator';
-import { ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { CreateCampaignDto } from './create-campaign.dto';
 
 export class UpdateCampaignDto extends PartialType(CreateCampaignDto) {
@@ -13,22 +13,17 @@ export class UpdateCampaignDto extends PartialType(CreateCampaignDto) {
 }
 
 export class AddBankDetailDto {
-  @ApiPropertyOptional()
+  @ApiProperty()
   @IsString()
   accountNumber: string;
 
-  @ApiPropertyOptional()
+  @ApiProperty()
   @IsString()
   bankCode: string;
 
-  @ApiPropertyOptional()
+  @ApiProperty()
   @IsString()
   bankName: string;
-
-  @ApiPropertyOptional()
-  @IsOptional()
-  @IsString()
-  accountName?: string;
 }
 
 export class AddDocumentDto {

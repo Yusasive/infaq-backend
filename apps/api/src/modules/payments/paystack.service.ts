@@ -42,6 +42,12 @@ interface PaystackBank {
   code: string;
 }
 
+interface PaystackSubaccountResponse {
+  subaccountCode: string;
+}
+
+type SubaccountSettlementSchedule = 'auto' | 'weekly' | 'monthly' | 'manual';
+
 @Injectable()
 export class PaystackService {
   private readonly logger = new Logger(PaystackService.name);
@@ -96,6 +102,8 @@ export class PaystackService {
     reference: string;
     metadata?: Record<string, unknown>;
     planCode?: string;
+    subaccount?: string;
+    bearer?: 'account' | 'subaccount' | 'all-proportional' | 'all';
   }): Promise<PaystackInitResponse> {
     const data = await this.request<{
       access_code: string;
@@ -107,6 +115,10 @@ export class PaystackService {
       reference: params.reference,
       metadata: params.metadata ?? {},
       ...(params.planCode && { plan: params.planCode }),
+      ...(params.subaccount && {
+        subaccount: params.subaccount,
+        bearer: params.bearer ?? 'account',
+      }),
     });
 
     return {
@@ -230,6 +242,42 @@ export class PaystackService {
       currency: 'NGN',
     });
     return { recipientCode: data.recipient_code };
+  }
+
+  async createSubaccount(params: {
+    businessName: string;
+    bankCode: string;
+    accountNumber: string;
+    percentageCharge: number;
+    description?: string;
+    settlementSchedule?: SubaccountSettlementSchedule;
+  }): Promise<PaystackSubaccountResponse> {
+    const data = await this.request<{ subaccount_code: string }>('POST', '/subaccount', {
+      business_name: params.businessName,
+      bank_code: params.bankCode,
+      account_number: params.accountNumber,
+      percentage_charge: params.percentageCharge,
+      settlement_schedule: params.settlementSchedule ?? 'manual',
+      ...(params.description && { description: params.description }),
+    });
+    return { subaccountCode: data.subaccount_code };
+  }
+
+  async updateSubaccount(
+    code: string,
+    params: {
+      settlementSchedule?: SubaccountSettlementSchedule;
+      percentageCharge?: number;
+    },
+  ): Promise<void> {
+    await this.request('PUT', `/subaccount/${code}`, {
+      ...(params.settlementSchedule !== undefined && {
+        settlement_schedule: params.settlementSchedule,
+      }),
+      ...(params.percentageCharge !== undefined && {
+        percentage_charge: params.percentageCharge,
+      }),
+    });
   }
 
   async resolveAccountNumber(

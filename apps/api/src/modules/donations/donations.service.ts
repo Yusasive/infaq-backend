@@ -37,6 +37,12 @@ export class DonationsService {
   async initiate(dto: InitiateDonationDto, donorId: string | null, ip: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: dto.campaignId, deletedAt: null },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        subaccountCode: true,
+      },
     });
 
     if (!campaign) throw new NotFoundException('Campaign not found');
@@ -95,6 +101,12 @@ export class DonationsService {
         campaignTitle: campaign.title,
         coverFee: dto.coverFee ?? false,
       },
+      // Attach campaign subaccount so Paystack tracks this transaction per campaign.
+      // bearer: 'account' means Infaq absorbs Paystack's transaction fee.
+      ...(campaign.subaccountCode && {
+        subaccount: campaign.subaccountCode,
+        bearer: 'account',
+      }),
     });
 
     return {
@@ -191,13 +203,20 @@ export class DonationsService {
     return { verified: true, donation: updated };
   }
 
-  // ── Public donation feed ────────────────────────────���─────────────────────
+  // ── Public donation feed ─────────────────────────────────────────────────
 
   async getDonationFeed(campaignId: string, page = 1, limit = 20) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true, goalAmountKobo: true, currency: true },
+    });
+
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
     const { skip, take } = paginate(page, limit);
     const where = { campaignId, status: DonationStatus.SUCCESSFUL };
 
-    const [donations, total] = await this.prisma.$transaction([
+    const [donations, total, aggregate, donorCount] = await this.prisma.$transaction([
       this.prisma.donation.findMany({
         where,
         orderBy: { createdAt: 'desc' },
@@ -214,21 +233,36 @@ export class DonationsService {
         },
       }),
       this.prisma.donation.count({ where }),
+      this.prisma.donation.aggregate({
+        where,
+        _sum: { netAmountKobo: true },
+      }),
+      this.prisma.donation.findMany({
+        where,
+        select: { donorId: true },
+        distinct: ['donorId'],
+      }),
     ]);
+
+    const totalRaisedKobo = aggregate._sum.netAmountKobo ?? 0n;
+    const goalAmountKobo = campaign.goalAmountKobo ?? 0n;
+
+    const summary = {
+      totalRaisedKobo: totalRaisedKobo.toString(),
+      goalAmountKobo: goalAmountKobo.toString(),
+      percentFunded: goalAmountKobo > 0n ? Number((totalRaisedKobo * 100n) / goalAmountKobo) : 0,
+      donorCount: donorCount.length,
+      currency: campaign.currency ?? 'NGN',
+    };
 
     // Apply visibility rules
     const sanitized = donations.map((d) => ({
       ...d,
       amountKobo: d.amountKobo.toString(),
-      donorName:
-        d.visibility === 'ANONYMOUS'
-          ? null
-          : d.visibility === 'PUBLIC_NAME_ONLY'
-            ? d.donorName
-            : d.donorName,
+      donorName: d.visibility === 'ANONYMOUS' ? 'Anonymous' : d.donorName,
     }));
 
-    return buildPaginatedResponse(sanitized, total, page, limit);
+    return { summary, ...buildPaginatedResponse(sanitized, total, page, limit) };
   }
 
   // ── My donation history ───────────────────────────────────────────────────

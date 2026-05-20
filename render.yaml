@@ -1,10 +1,11 @@
 # Render deployment configuration — https://render.com/docs/render-yaml-spec
 #
 # Setup steps:
-#  1. Push infaq-backend/ as a GitHub/GitLab repo (or use the full monorepo and
-#     set "Root Directory" to infaq-backend in the Render dashboard).
+#  1. Push infaq-backend/ as a standalone GitHub repo OR use the full monorepo
+#     and set "Root Directory" to infaq-backend/ in the Render dashboard.
 #  2. Connect the repo to Render and select "Use render.yaml".
-#  3. After first deploy, go to Environment and fill in the values marked sync: false.
+#  3. After first deploy, fill in all values marked sync: false in the
+#     Render dashboard under Environment.
 
 services:
   # ── Backend API (NestJS) ──────────────────────────────────────────────────
@@ -14,18 +15,19 @@ services:
     region: oregon
     plan: free
     buildCommand: >
-      npm install -g pnpm@9.0.0 &&
+      corepack enable &&
       pnpm install --frozen-lockfile &&
       pnpm --filter @infaq/api run prisma:generate &&
       pnpm run build
     preDeployCommand: pnpm --filter @infaq/api run prisma:deploy
     startCommand: node apps/api/dist/main
     autoDeploy: true
+    healthCheckPath: /api/v1/health
     envVars:
       - key: NODE_ENV
         value: production
 
-      # Render injects PORT automatically — no need to set it here
+      # Render injects PORT automatically
 
       # ── Database & Cache ──────────────────────────────────────────────────
       - key: DATABASE_URL
@@ -38,10 +40,12 @@ services:
           name: infaq-redis
           property: connectionString
 
-      # ── JWT (auto-generated on first deploy) ─────────────────────────────
+      # ── JWT ───────────────────────────────────────────────────────────────
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: JWT_MFA_SECRET
         generateValue: true
       - key: JWT_ACCESS_EXPIRY
         value: 15m
@@ -70,7 +74,7 @@ services:
       - key: SENTRY_DSN
         sync: false
 
-      # ── URLs (fill manually — known after the service is created) ─────────
+      # ── URLs (fill after service is created — use your Render service URL) ─
       - key: APP_URL
         sync: false
       - key: API_URL

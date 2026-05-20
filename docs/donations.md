@@ -66,7 +66,7 @@ Verify a payment with Paystack server-side.
 
 ## GET `/campaigns/:id/donations`
 
-Public donation feed for a campaign (respects donor visibility settings).
+Public donation feed for a campaign. Returns a campaign-level summary (total raised, goal, percent funded, donor count) alongside the paginated donation history. Donor visibility settings are respected — anonymous donors always show as `"Anonymous"`.
 
 - Auth: Public
 
@@ -83,13 +83,40 @@ Public donation feed for a campaign (respects donor visibility settings).
 {
   "success": true,
   "data": {
+    "summary": {
+      "totalRaisedKobo": "5000000",
+      "goalAmountKobo": "10000000",
+      "percentFunded": 50,
+      "donorCount": 42,
+      "currency": "NGN"
+    },
     "items": [
-      { "donorName": "Anonymous", "amountKobo": 50000, "message": "...", "createdAt": "..." }
+      {
+        "id": "...",
+        "amountKobo": "500000",
+        "currency": "NGN",
+        "donorName": "Ahmad Musa",
+        "message": "May Allah bless this cause",
+        "visibility": "PUBLIC_ALL",
+        "createdAt": "2026-05-20T10:00:00.000Z"
+      },
+      {
+        "id": "...",
+        "amountKobo": "200000",
+        "donorName": "Anonymous",
+        "visibility": "ANONYMOUS",
+        "createdAt": "2026-05-20T09:00:00.000Z"
+      }
     ],
-    "total": 50
+    "total": 42,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 3
   }
 }
 ```
+
+> `donorName` is always the string `"Anonymous"` (never `null`) when visibility is `ANONYMOUS`.
 
 ---
 

@@ -11,7 +11,17 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiQuery,
+} from '@nestjs/swagger';
+import { CauseType, GivingType } from '@prisma/client';
+import { CampaignSortBy } from './dto/query-campaigns.dto';
 import { Throttle } from '@nestjs/throttler';
 
 import { CampaignsService } from './campaigns.service';
@@ -35,6 +45,39 @@ export class CampaignsController {
   @Public()
   @Get('campaigns')
   @ApiOperation({ summary: 'List live campaigns (paginated, cached 30s)' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 12 })
+  @ApiQuery({ name: 'sort', required: false, enum: CampaignSortBy, example: CampaignSortBy.RECENT })
+  @ApiQuery({ name: 'causeType', required: false, enum: CauseType })
+  @ApiQuery({ name: 'givingType', required: false, enum: GivingType })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              title: '1000 Quran Donation Rally',
+              slug: '1000-quran-donation-rally',
+              tagline: 'Help distribute Qurans to underserved communities.',
+              causeType: 'EDUCATION',
+              givingType: 'SADAQAH',
+              urgencyLevel: 'HIGH',
+              raisedKobo: 25000000,
+              goalAmountKobo: 250000000,
+              currency: 'NGN',
+              coverImages: ['/images/quran.png'],
+              status: 'LIVE',
+            },
+          ],
+          total: 5,
+          page: 1,
+          limit: 12,
+        },
+      },
+    },
+  })
   findAll(@Query() query: QueryCampaignsDto) {
     return this.campaignsService.findAll(query);
   }
@@ -42,6 +85,30 @@ export class CampaignsController {
   @Public()
   @Get('campaigns/:slug')
   @ApiOperation({ summary: 'Get campaign by slug with stats' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          title: '1000 Quran Donation Rally',
+          slug: '1000-quran-donation-rally',
+          tagline: 'Help distribute Qurans to underserved communities.',
+          story: '<p>Campaign story HTML...</p>',
+          causeType: 'EDUCATION',
+          givingType: 'SADAQAH',
+          isZakatEligible: false,
+          goalAmountKobo: 250000000,
+          raisedKobo: 25000000,
+          currency: 'NGN',
+          status: 'LIVE',
+          urgencyLevel: 'HIGH',
+          coverImages: ['/images/quran.png'],
+          milestones: [{ id: 'cuid', label: '250 Qurans', targetKobo: 62500000, reachedAt: null }],
+        },
+      },
+    },
+  })
   findBySlug(@Param('slug') slug: string) {
     return this.campaignsService.findBySlug(slug);
   }
@@ -49,6 +116,14 @@ export class CampaignsController {
   @Public()
   @Get('stats')
   @ApiOperation({ summary: 'Platform-wide stats (cached 300s)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { totalCampaigns: 10, totalDonors: 250, totalRaisedKobo: 1500000000 },
+      },
+    },
+  })
   getPlatformStats() {
     return this.campaignsService.getPlatformStats();
   }
@@ -56,6 +131,14 @@ export class CampaignsController {
   @Public()
   @Get('causes/stats')
   @ApiOperation({ summary: 'Active campaign count by cause type (cached 600s)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { EDUCATION: 3, HEALTH: 2, EMERGENCY: 1, HUMANITARIAN: 1, ORPHAN: 1, MASJID: 1 },
+      },
+    },
+  })
   getCausesStats() {
     return this.campaignsService.getCausesStats();
   }
@@ -68,6 +151,14 @@ export class CampaignsController {
   @Throttle({ submit: { limit: 3, ttl: 86400000 } })
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Create campaign as DRAFT' })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', slug: 'help-rebuild-masjid-al-noor', status: 'DRAFT' },
+      },
+    },
+  })
   create(@CurrentUser() user: JwtPayload, @Body() dto: CreateCampaignDto) {
     return this.campaignsService.create(user.sub, dto);
   }
@@ -76,6 +167,14 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Update DRAFT or REJECTED campaign' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', slug: 'help-rebuild-masjid-al-noor', status: 'DRAFT' },
+      },
+    },
+  })
   update(@Param('id') id: string, @CurrentUser() user: JwtPayload, @Body() dto: UpdateCampaignDto) {
     return this.campaignsService.update(id, user.sub, dto);
   }
@@ -83,7 +182,22 @@ export class CampaignsController {
   @Post('campaigns/:id/bank-details')
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Add/update bank details for campaign' })
+  @ApiOperation({
+    summary: 'Add/update bank details for campaign (account validated via Paystack)',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          campaignId: 'cuid_example',
+          bankName: 'First Bank of Nigeria',
+          accountName: 'INFAQ CHARITY FOUNDATION',
+          accountNumber: '[encrypted]',
+        },
+      },
+    },
+  })
   upsertBankDetails(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
@@ -96,6 +210,21 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Add a supporting document to campaign (max 10)' })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          campaignId: 'cuid_campaign',
+          url: 'https://res.cloudinary.com/ddxssowqb/raw/upload/campaigns/documents/private/doc.pdf',
+          publicId: 'campaigns/documents/private/doc',
+          fileType: 'pdf',
+          label: 'Registration Certificate',
+        },
+      },
+    },
+  })
   addDocument(
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
@@ -109,6 +238,9 @@ export class CampaignsController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Submit campaign for review (DRAFT → PENDING_REVIEW)' })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { status: 'PENDING_REVIEW' } } },
+  })
   submit(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.campaignsService.submit(id, user.sub);
   }
@@ -117,6 +249,26 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: "List authenticated campaigner's campaigns" })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              title: 'Help Rebuild Masjid Al-Noor',
+              slug: 'help-rebuild-masjid-al-noor',
+              status: 'LIVE',
+              raisedKobo: 0,
+              goalAmountKobo: 5000000000,
+            },
+          ],
+          total: 1,
+        },
+      },
+    },
+  })
   findMyCampaigns(
     @CurrentUser() user: JwtPayload,
     @Query('page') page = 1,
@@ -129,6 +281,24 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Get owned campaign detail with last review log' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          title: 'Help Rebuild Masjid Al-Noor',
+          slug: 'help-rebuild-masjid-al-noor',
+          status: 'UNDER_REVIEW',
+          lastReviewLog: {
+            action: 'STARTED',
+            note: 'Review started.',
+            createdAt: '2026-05-20T12:00:00.000Z',
+          },
+        },
+      },
+    },
+  })
   findMyOne(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.campaignsService.findMyOne(id, user.sub);
   }
@@ -137,6 +307,17 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Get milestones for owned campaign' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          { id: 'cuid_1', label: '250 Qurans', targetKobo: 62500000, reachedAt: null },
+          { id: 'cuid_2', label: '500 Qurans', targetKobo: 125000000, reachedAt: null },
+        ],
+      },
+    },
+  })
   getMyMilestones(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.campaignsService.getMyMilestones(id, user.sub);
   }
@@ -146,6 +327,7 @@ export class CampaignsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Soft-delete a DRAFT or REJECTED campaign' })
+  @ApiNoContentResponse({ description: 'Campaign soft-deleted successfully.' })
   remove(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
     return this.campaignsService.remove(id, user.sub);
   }
