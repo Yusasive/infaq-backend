@@ -34,7 +34,7 @@ const DEFAULT_JOB_OPTIONS = {
             host: url.hostname,
             port: parseInt(url.port || '6379', 10),
             password: url.password || undefined,
-            tls: redisUrl.startsWith('rediss://') ? {} : undefined,
+            tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
             db: 1,
           },
         };
