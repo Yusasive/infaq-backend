@@ -28,13 +28,16 @@ const DEFAULT_JOB_OPTIONS = {
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
         const redisUrl = config.getOrThrow<string>('REDIS_URL');
+        const isTls = redisUrl.startsWith('rediss://');
         const url = new URL(redisUrl.replace(/^redis(s?):/, 'http$1:'));
         return {
           connection: {
             host: url.hostname,
             port: parseInt(url.port || '6379', 10),
             password: url.password || undefined,
-            tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
+            tls: isTls ? { rejectUnauthorized: false } : undefined,
+            enableReadyCheck: false,
+            retryStrategy: (times: number) => Math.min(times * 500, 5000),
             db: 1,
           },
         };
