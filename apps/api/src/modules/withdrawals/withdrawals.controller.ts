@@ -32,7 +32,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { UserRole, JwtPayload } from '@infaq/types';
 
-@ApiTags('Admin')
+@ApiTags('Withdrawals')
 @Controller('admin/withdrawals')
 @UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)

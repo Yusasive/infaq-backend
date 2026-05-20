@@ -27,14 +27,14 @@ const DEFAULT_JOB_OPTIONS = {
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (config: ConfigService) => {
-        // Parse host/port from the shared REDIS_URL but route BullMQ to logical DB 1
-        // so queue memory pressure cannot starve or corrupt auth/session keys on DB 0.
-        const raw = config.getOrThrow<string>('REDIS_URL').replace('redis://', 'http://');
-        const url = new URL(raw);
+        const redisUrl = config.getOrThrow<string>('REDIS_URL');
+        const url = new URL(redisUrl.replace(/^redis(s?):/, 'http$1:'));
         return {
           connection: {
             host: url.hostname,
             port: parseInt(url.port || '6379', 10),
+            password: url.password || undefined,
+            tls: redisUrl.startsWith('rediss://') ? {} : undefined,
             db: 1,
           },
         };
