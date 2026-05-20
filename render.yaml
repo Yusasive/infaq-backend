@@ -19,8 +19,7 @@ services:
       pnpm install --frozen-lockfile &&
       pnpm --filter @infaq/api run prisma:generate &&
       pnpm run build
-    preDeployCommand: pnpm --filter @infaq/api run prisma:deploy
-    startCommand: node apps/api/dist/main
+    startCommand: pnpm --filter @infaq/api run prisma:deploy && node apps/api/dist/main
     autoDeploy: true
     healthCheckPath: /api/v1/health
     envVars:
