@@ -9,11 +9,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   constructor(private readonly config: ConfigService) {
     const redisUrl = this.config.getOrThrow<string>('REDIS_URL');
+    const isTls = redisUrl.startsWith('rediss://');
     this.client = new Redis(redisUrl, {
       maxRetriesPerRequest: 3,
       lazyConnect: true,
-      enableReadyCheck: true,
-      tls: redisUrl.startsWith('rediss://') ? { rejectUnauthorized: false } : undefined,
+      enableReadyCheck: false,
+      tls: isTls ? { rejectUnauthorized: false } : undefined,
+      retryStrategy: (times) => Math.min(times * 500, 5000),
     });
 
     this.client.on('error', (err) => this.logger.error('Redis error:', err.message));
