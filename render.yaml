@@ -16,7 +16,7 @@ services:
     plan: free
     buildCommand: >
       corepack enable &&
-      pnpm install --frozen-lockfile &&
+      pnpm install --frozen-lockfile --ignore-scripts &&
       pnpm --filter @infaq/api run prisma:generate &&
       pnpm run build
     startCommand: pnpm --filter @infaq/api run prisma:deploy && node apps/api/dist/main
