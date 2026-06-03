@@ -29,6 +29,7 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | [uploads.md](./uploads.md)                             | Cloudinary signed upload URLs                 |
 | [admin.md](./admin.md)                                 | Admin dashboard, campaign management, exports |
 | [campaign-verification.md](./campaign-verification.md) | Review queue, approve/reject campaigns        |
+| [kyc.md](./kyc.md)                                     | KYC tier system, submission, admin review     |
 
 ---
 
