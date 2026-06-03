@@ -27,3 +27,10 @@ export class AdminActionNoteDto {
   @IsString()
   note?: string;
 }
+
+export class RejectUpdateDto {
+  @ApiProperty({ description: 'Reason shown to the campaigner', minLength: 10 })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}

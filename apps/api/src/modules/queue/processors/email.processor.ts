@@ -2,6 +2,7 @@ import { Processor, WorkerHost, OnWorkerEvent, InjectQueue } from '@nestjs/bullm
 import { Logger } from '@nestjs/common';
 import { Job, Queue } from 'bullmq';
 import * as nodemailer from 'nodemailer';
+import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { ConfigService } from '@nestjs/config';
 import { EmailJob, EmailJobType } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue.constants';
@@ -21,15 +22,29 @@ export class EmailProcessor extends WorkerHost {
   ) {
     super();
     this.from = this.config.get<string>('EMAIL_FROM', 'noreply@infaq.ng');
-    this.transporter = nodemailer.createTransport({
-      host: this.config.getOrThrow<string>('SMTP_HOST'),
-      port: this.config.get<number>('SMTP_PORT', 587),
-      secure: this.config.get<string>('SMTP_PORT', '587') === '465',
-      auth: {
-        user: this.config.getOrThrow<string>('SMTP_USER'),
-        pass: this.config.getOrThrow<string>('SMTP_PASS'),
-      },
-    });
+
+    const driver = this.config.get<string>('EMAIL_DRIVER', 'ses');
+
+    if (driver === 'smtp') {
+      // Local development: use a standard SMTP server (Mailpit, Mailtrap, etc.)
+      this.transporter = nodemailer.createTransport({
+        host: this.config.getOrThrow<string>('SMTP_HOST'),
+        port: this.config.get<number>('SMTP_PORT', 587),
+        secure: this.config.get<string>('SMTP_PORT', '587') === '465',
+        auth: {
+          user: this.config.getOrThrow<string>('SMTP_USER'),
+          pass: this.config.getOrThrow<string>('SMTP_PASS'),
+        },
+      });
+    } else {
+      // Production / staging: AWS SES via ECS task IAM role — no credentials needed
+      const ses = new SESClient({
+        region: this.config.get<string>('AWS_SES_REGION', 'us-east-1'),
+      });
+      this.transporter = nodemailer.createTransport({
+        SES: { ses, aws: { SendRawEmailCommand } },
+      });
+    }
   }
 
   async process(job: Job<EmailJob>): Promise<void> {
@@ -559,6 +574,76 @@ export class EmailProcessor extends WorkerHost {
               color: '#DC2626',
             },
             note: `This alert was triggered automatically. infaq.ng will never ask for your password by email.`,
+          }),
+        };
+
+      // ── KYC ──────────────────────────────────────────────────────────────────
+
+      case EmailJobType.KYC_SUBMITTED:
+        return {
+          subject: `[Admin] KYC application submitted — ${p.campaignerEmail}`,
+          html: this.buildEmail({
+            heading: 'New KYC application awaiting review',
+            paragraphs: [
+              `A campaigner has submitted a KYC application for <strong>${p.targetTier}</strong> tier verification.`,
+            ],
+            infoRows: [
+              { label: 'Campaigner', value: p.campaignerName || p.campaignerEmail },
+              { label: 'Email', value: p.campaignerEmail },
+              { label: 'Target Tier', value: p.targetTier },
+              ...(Number(p.resubmissionCount) > 0
+                ? [{ label: 'Resubmission #', value: p.resubmissionCount }]
+                : []),
+            ],
+            cta: { label: 'Review KYC Application', url: p.reviewUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.KYC_APPROVED:
+        return {
+          subject: `Your KYC has been approved — ${p.newTier} tier unlocked`,
+          html: this.buildEmail({
+            heading: `Alhamdulillah! Your KYC is approved`,
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your KYC application has been reviewed and approved. Your account has been upgraded to <strong>${p.newTier}</strong> tier.`,
+              p.newTier === 'BASIC'
+                ? `You can now create campaigns with a goal of up to <strong>₦5,000,000</strong> and withdraw up to <strong>₦2,000,000 per month</strong>.`
+                : `You can now create campaigns with <strong>unlimited goals</strong> and withdraw up to <strong>₦10,000,000 per month</strong>.`,
+            ],
+            cta: { label: 'Go to Dashboard', url: p.dashboardUrl },
+          }),
+        };
+
+      case EmailJobType.KYC_DECLINED:
+        return {
+          subject: `Update on your KYC application`,
+          html: this.buildEmail({
+            heading: 'Update on your KYC application',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your KYC application for <strong>${p.targetTier}</strong> tier has been reviewed and could not be approved at this time.`,
+              `You may update your documents and resubmit. You have <strong>${p.resubmissionsLeft}</strong> attempt(s) remaining.`,
+            ],
+            infoRows: [{ label: 'Reason', value: p.reason }],
+            cta: { label: 'Resubmit KYC', url: p.dashboardUrl, color: '#B45309' },
+            note: `Please address the feedback above before resubmitting.`,
+          }),
+        };
+
+      case EmailJobType.KYC_PERMANENTLY_REJECTED:
+        return {
+          subject: `Your KYC application has been closed`,
+          html: this.buildEmail({
+            heading: 'KYC application closed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `After multiple review attempts, your KYC application for <strong>${p.targetTier}</strong> tier has been permanently closed.`,
+              `If you believe this was made in error, please contact our support team directly.`,
+            ],
+            infoRows: [{ label: 'Final reason', value: p.reason }],
+            note: `Contact support at support@infaq.ng if you need further assistance.`,
           }),
         };
 

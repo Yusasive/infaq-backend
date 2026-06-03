@@ -1,6 +1,7 @@
-import { Module, Global } from '@nestjs/common';
-import { BullModule } from '@nestjs/bullmq';
+import { Module, Global, OnApplicationBootstrap, Injectable, Logger } from '@nestjs/common';
+import { BullModule, InjectQueue } from '@nestjs/bullmq';
 import { ConfigModule, ConfigService } from '@nestjs/config';
+import { Queue } from 'bullmq';
 
 import { EmailProcessor } from './processors/email.processor';
 import { WebhookProcessor } from './processors/webhook.processor';
@@ -19,6 +20,46 @@ const DEFAULT_JOB_OPTIONS = {
   removeOnComplete: { count: 100 },
   removeOnFail: { count: 500 },
 };
+
+@Injectable()
+class SchedulerBootstrap implements OnApplicationBootstrap {
+  private readonly logger = new Logger(SchedulerBootstrap.name);
+
+  constructor(
+    @InjectQueue(QUEUE_NAMES.CAMPAIGN_COMPLETION)
+    private readonly completionQueue: Queue,
+    @InjectQueue(QUEUE_NAMES.RECURRING)
+    private readonly recurringQueue: Queue,
+  ) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    // Daily at 02:00 — check for campaigns whose end date has passed
+    await this.completionQueue.add(
+      'daily-check',
+      { scheduledAt: new Date().toISOString() },
+      {
+        repeat: { pattern: '0 2 * * *' },
+        jobId: 'campaign-completion-daily',
+        removeOnComplete: { count: 7 },
+      },
+    );
+
+    // Hourly — advance nextChargeDate for any plans Paystack charged via subscription webhook
+    await this.recurringQueue.add(
+      'hourly-sync',
+      { planId: '__scheduler__' },
+      {
+        repeat: { pattern: '0 * * * *' },
+        jobId: 'recurring-charge-hourly',
+        removeOnComplete: { count: 24 },
+      },
+    );
+
+    this.logger.log(
+      'Repeatable jobs seeded: campaign-completion (daily), recurring-charge (hourly)',
+    );
+  }
+}
 
 @Global()
 @Module({
@@ -60,6 +101,7 @@ const DEFAULT_JOB_OPTIONS = {
     RecurringChargeProcessor,
     CampaignCompletionProcessor,
     DlqProcessor,
+    SchedulerBootstrap,
   ],
   exports: [BullModule],
 })

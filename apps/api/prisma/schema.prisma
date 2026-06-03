@@ -101,6 +101,35 @@ enum WithdrawalStatus {
   FAILED
 }
 
+enum CampaignUpdateStatus {
+  PENDING
+  PUBLISHED
+  REJECTED
+}
+
+enum NotificationPrefType {
+  CAMPAIGN_UPDATE
+  DONATION_RECEIPT
+}
+
+enum CampaignerTier {
+  UNVERIFIED
+  BASIC
+  VERIFIED
+}
+
+enum KycStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  PERMANENTLY_REJECTED
+}
+
+enum KycTierTarget {
+  BASIC
+  VERIFIED
+}
+
 // ─── Models ───────────────────────────────────────────────────────────────────
 
 model User {
@@ -119,11 +148,16 @@ model User {
   updatedAt     DateTime  @updatedAt
   deletedAt     DateTime?
 
-  donations     Donation[]
-  subscriptions RecurringPlan[]
-  campaignsOwned Campaign[]        @relation("CampaignOwner")
-  reviewLogs    CampaignReviewLog[]
-  refreshTokens RefreshToken[]
+  campaignerTier          CampaignerTier           @default(UNVERIFIED)
+
+  donations               Donation[]
+  subscriptions           RecurringPlan[]
+  campaignsOwned          Campaign[]               @relation("CampaignOwner")
+  reviewLogs              CampaignReviewLog[]
+  refreshTokens           RefreshToken[]
+  notificationPreferences NotificationPreference[]
+  kycSubmissions          KycSubmission[]
+  kycReviews              KycSubmission[]          @relation("KycReviewer")
 
   @@index([email])
   @@index([role])
@@ -170,13 +204,14 @@ model Campaign {
   updatedAt   DateTime  @updatedAt
   deletedAt   DateTime?
 
-  donations   Donation[]
-  milestones  CampaignMilestone[]
-  updates     CampaignUpdate[]
-  bankDetails CampaignBankDetail?
-  documents   CampaignDocument[]
-  withdrawals Withdrawal[]
-  reviewLogs  CampaignReviewLog[]
+  donations               Donation[]
+  milestones              CampaignMilestone[]
+  updates                 CampaignUpdate[]
+  bankDetails             CampaignBankDetail?
+  documents               CampaignDocument[]
+  withdrawals             Withdrawal[]
+  reviewLogs              CampaignReviewLog[]
+  notificationPreferences NotificationPreference[]
 
   createdBy   User @relation("CampaignOwner", fields: [createdById], references: [id])
 
@@ -323,17 +358,20 @@ model CampaignDocument {
 }
 
 model CampaignUpdate {
-  id         String   @id @default(cuid())
+  id         String               @id @default(cuid())
   campaignId String
   title      String
   body       String
   imageUrl   String?
   postedById String
-  createdAt  DateTime @default(now())
+  status     CampaignUpdateStatus @default(PUBLISHED)
+  rejectionReason String?
+  createdAt  DateTime             @default(now())
 
   campaign Campaign @relation(fields: [campaignId], references: [id])
 
   @@index([campaignId])
+  @@index([status])
 }
 
 model CampaignMilestone {
@@ -359,4 +397,44 @@ model RefreshToken {
 
   @@index([userId])
   @@index([tokenHash])
+}
+
+model NotificationPreference {
+  id         String               @id @default(cuid())
+  userId     String
+  campaignId String?
+  type       NotificationPrefType
+  enabled    Boolean              @default(true)
+  createdAt  DateTime             @default(now())
+  updatedAt  DateTime             @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id])
+  campaign Campaign? @relation(fields: [campaignId], references: [id])
+
+  @@unique([userId, campaignId, type])
+  @@index([userId])
+  @@index([campaignId])
+}
+
+model KycSubmission {
+  id                String        @id @default(cuid())
+  userId            String
+  targetTier        KycTierTarget
+  status            KycStatus     @default(PENDING)
+  documentUrls      String[]
+  nin               String?
+  bvn               String?
+  rejectionReason   String?
+  resubmissionCount Int           @default(0)
+  reviewedById      String?
+  reviewedAt        DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  user       User  @relation(fields: [userId], references: [id])
+  reviewedBy User? @relation("KycReviewer", fields: [reviewedById], references: [id])
+
+  @@index([userId])
+  @@index([status])
+  @@index([targetTier])
 }

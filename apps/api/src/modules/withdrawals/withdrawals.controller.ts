@@ -118,4 +118,36 @@ export class WithdrawalsController {
   ) {
     return this.withdrawalsService.reject(id, user.sub, dto);
   }
+
+  @Get(':id/audit-log')
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Get immutable audit trail for a withdrawal (SUPER_ADMIN only)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_1',
+            action: 'CREATED',
+            previousStatus: 'PENDING',
+            newStatus: 'PENDING',
+            actorId: 'cuid_admin',
+            createdAt: '2026-05-20T12:00:00.000Z',
+          },
+          {
+            id: 'cuid_2',
+            action: 'APPROVED',
+            previousStatus: 'PENDING',
+            newStatus: 'APPROVED',
+            actorId: 'cuid_superadmin',
+            createdAt: '2026-05-20T14:00:00.000Z',
+          },
+        ],
+      },
+    },
+  })
+  getAuditLog(@Param('id') id: string) {
+    return this.withdrawalsService.getAuditLog(id);
+  }
 }

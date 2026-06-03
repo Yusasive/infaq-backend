@@ -15,11 +15,19 @@ import { sanitizeHtml } from '../../common/utils/sanitize.util';
 import { encrypt } from '../../common/utils/crypto.util';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { EmailJobType } from '@infaq/types';
+import { KYC_GOAL_CAP_KOBO } from '../../common/constants/kyc.constants';
+import { formatKoboToNaira } from '../../common/utils/money.util';
 import { createHash } from 'crypto';
 import { PaystackService } from '../payments/paystack.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
-import { UpdateCampaignDto, AddBankDetailDto, AddDocumentDto } from './dto/update-campaign.dto';
+import {
+  UpdateCampaignDto,
+  AddBankDetailDto,
+  AddDocumentDto,
+  MilestoneDto,
+} from './dto/update-campaign.dto';
 import { QueryCampaignsDto, CampaignSortBy } from './dto/query-campaigns.dto';
+import { PostCampaignUpdateDto } from '../admin/dto/admin-campaign.dto';
 
 @Injectable()
 export class CampaignsService {
@@ -124,6 +132,18 @@ export class CampaignsService {
       throw new BadRequestException('zakatJustification is required when isZakatEligible is true');
     }
 
+    // Enforce KYC tier goal cap
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { campaignerTier: true },
+    });
+    const cap = KYC_GOAL_CAP_KOBO[user!.campaignerTier];
+    if (cap !== null && BigInt(dto.goalAmountKobo) > cap) {
+      throw new ForbiddenException(
+        `Your account tier (${user!.campaignerTier}) limits campaign goals to ₦${formatKoboToNaira(cap)}. Submit KYC verification to raise your limit.`,
+      );
+    }
+
     const campaign = await this.prisma.campaign.create({
       data: {
         slug,
@@ -141,6 +161,7 @@ export class CampaignsService {
         location: dto.location,
         urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
         endDate: dto.endDate ? new Date(dto.endDate) : undefined,
+        coverImages: dto.coverImages,
         createdById: userId,
         source: 'USER',
       },
@@ -174,7 +195,19 @@ export class CampaignsService {
     if (dto.givingType !== undefined) data.givingType = dto.givingType;
     if (dto.isZakatEligible !== undefined) data.isZakatEligible = dto.isZakatEligible;
     if (dto.zakatJustification !== undefined) data.zakatJustification = dto.zakatJustification;
-    if (dto.goalAmountKobo !== undefined) data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    if (dto.goalAmountKobo !== undefined) {
+      const owner = await this.prisma.user.findUnique({
+        where: { id: userId },
+        select: { campaignerTier: true },
+      });
+      const cap = KYC_GOAL_CAP_KOBO[owner!.campaignerTier];
+      if (cap !== null && BigInt(dto.goalAmountKobo) > cap) {
+        throw new ForbiddenException(
+          `Your account tier (${owner!.campaignerTier}) limits campaign goals to ₦${formatKoboToNaira(cap)}.`,
+        );
+      }
+      data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    }
     if (dto.currency !== undefined) data.currency = dto.currency;
     if (dto.recipientType !== undefined) data.recipientType = dto.recipientType;
     if (dto.location !== undefined) data.location = dto.location;
@@ -182,7 +215,34 @@ export class CampaignsService {
     if (dto.endDate !== undefined) data.endDate = new Date(dto.endDate);
     if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
 
-    return this.prisma.campaign.update({ where: { id: campaignId }, data });
+    const updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
+
+    if (dto.milestones !== undefined) {
+      await this.upsertMilestones(campaignId, dto.milestones);
+    }
+
+    return updated;
+  }
+
+  private async upsertMilestones(campaignId: string, milestones: MilestoneDto[]): Promise<void> {
+    // Delete milestones not present in the new list (identified by id)
+    const keepIds = milestones.filter((m) => m.id).map((m) => m.id as string);
+    await this.prisma.campaignMilestone.deleteMany({
+      where: { campaignId, id: { notIn: keepIds } },
+    });
+
+    for (const m of milestones) {
+      if (m.id) {
+        await this.prisma.campaignMilestone.update({
+          where: { id: m.id },
+          data: { label: m.label, targetKobo: BigInt(m.targetKobo) },
+        });
+      } else {
+        await this.prisma.campaignMilestone.create({
+          data: { campaignId, label: m.label, targetKobo: BigInt(m.targetKobo) },
+        });
+      }
+    }
   }
 
   // ── Campaigner: Add bank details ──────────────────────────────────────────
@@ -395,6 +455,71 @@ export class CampaignsService {
     const result = stats.map((s) => ({ causeType: s.causeType, count: s._count }));
     await this.redis.setJson(cacheKey, result, 600);
     return result;
+  }
+
+  // ── Public: campaign updates feed ────────────────────────────────────────
+
+  async getCampaignUpdates(campaignId: string) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    return this.prisma.campaignUpdate.findMany({
+      where: { campaignId, status: 'PUBLISHED' },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  // ── Campaigner: reopen REJECTED campaign back to DRAFT ────────────────────
+
+  async reopen(campaignId: string, userId: string): Promise<Campaign> {
+    const campaign = await this.findOwned(campaignId, userId);
+
+    if (campaign.status !== CampaignStatus.REJECTED) {
+      throw new BadRequestException('Only REJECTED campaigns can be reopened');
+    }
+
+    return this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { status: CampaignStatus.DRAFT, rejectionReason: null },
+    });
+  }
+
+  // ── Campaigner: submit a campaign update for admin approval ───────────────
+
+  async submitCampaignUpdate(campaignId: string, userId: string, dto: PostCampaignUpdateDto) {
+    const campaign = await this.findOwned(campaignId, userId);
+
+    if (campaign.status !== CampaignStatus.LIVE) {
+      throw new BadRequestException('Updates can only be submitted for LIVE campaigns');
+    }
+
+    return this.prisma.campaignUpdate.create({
+      data: {
+        campaignId,
+        title: dto.title,
+        body: sanitizeHtml(dto.body),
+        imageUrl: dto.imageUrl,
+        postedById: userId,
+        status: 'PENDING',
+      },
+    });
+  }
+
+  // ── Public: increment share counter ──────────────────────────────────────
+
+  async recordShare(campaignId: string): Promise<{ shares: number }> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, status: CampaignStatus.LIVE, deletedAt: null },
+      select: { id: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const key = `campaign:shares:${campaignId}`;
+    const count = await this.redis.incr(key);
+    return { shares: count };
   }
 
   // ── Private Helpers ───────────────────────────────────────────────────────

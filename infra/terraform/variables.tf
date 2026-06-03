@@ -1,0 +1,70 @@
+variable "aws_region" {
+  description = "AWS region for all resources"
+  type        = string
+  default     = "us-east-1"
+}
+
+variable "app_name" {
+  description = "Application name used to namespace all resources"
+  type        = string
+  default     = "infaq"
+}
+
+variable "environment" {
+  description = "Deployment environment (staging | production)"
+  type        = string
+  default     = "production"
+
+  validation {
+    condition     = contains(["staging", "production"], var.environment)
+    error_message = "environment must be staging or production"
+  }
+}
+
+variable "db_password" {
+  description = "Master password for the RDS PostgreSQL instance"
+  type        = string
+  sensitive   = true
+}
+
+variable "fargate_cpu" {
+  description = "CPU units for the Fargate task (256 | 512 | 1024 | 2048 | 4096)"
+  type        = number
+  default     = 512
+}
+
+variable "fargate_memory" {
+  description = "Memory (MiB) for the Fargate task — must be compatible with fargate_cpu"
+  type        = number
+  default     = 1024
+}
+
+variable "desired_count" {
+  description = "Number of ECS task replicas to run"
+  type        = number
+  default     = 1
+}
+
+variable "app_image_tag" {
+  description = "Docker image tag to use in the initial task definition (GitHub Actions overrides this on each deploy)"
+  type        = string
+  default     = "latest"
+}
+
+variable "db_instance_class" {
+  description = "RDS instance class (db.t3.micro = ~$13/month)"
+  type        = string
+  default     = "db.t3.micro"
+}
+
+variable "redis_node_type" {
+  description = "ElastiCache node type (cache.t3.micro = ~$12/month)"
+  type        = string
+  default     = "cache.t3.micro"
+}
+
+variable "ses_from_email" {
+  description = "Verified sender address for SES (must match a verified identity in your account)"
+  type        = string
+  default     = "noreply@infaq.ng"
+}

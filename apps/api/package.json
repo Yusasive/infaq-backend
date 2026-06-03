@@ -14,14 +14,14 @@
     "test:watch": "vitest",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:cov": "vitest run --coverage",
-    "prisma:generate": "prisma generate --schema=./prisma/schema.prisma",
+    "prisma:generate": "prisma generate --schema=./prisma/schema.prisma && node -e \"const{cpSync}=require('fs');cpSync('../../node_modules/.prisma/client','../../node_modules/.pnpm/@prisma+client@5.22.0_prisma@5.22.0/node_modules/.prisma/client',{recursive:true,force:true})\"",
     "prisma:migrate": "prisma migrate dev --schema=./prisma/schema.prisma",
     "prisma:deploy": "prisma migrate deploy --schema=./prisma/schema.prisma",
     "prisma:seed": "ts-node --project tsconfig.seed.json --transpile-only prisma/seed.ts",
-    "prisma:seed:prod": "node -e \"require('./dist/seed/prisma/seed.js')\"",
     "clean": "rm -rf dist"
   },
   "dependencies": {
+    "@aws-sdk/client-ses": "^3.1053.0",
     "@infaq/config": "workspace:*",
     "@infaq/types": "workspace:*",
     "@infaq/validators": "workspace:*",

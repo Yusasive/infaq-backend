@@ -31,3 +31,9 @@ Thumbs.db
 
 # Test coverage
 coverage/
+staging.md
+production.md
+
+# Terraform secret var files
+infra/terraform/terraform.tfvars.production
+infra/terraform/terraform.tfvars.staging

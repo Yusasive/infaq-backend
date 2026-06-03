@@ -1,0 +1,32 @@
+# Copy this file to terraform.tfvars and fill in the values.
+# terraform.tfvars is gitignored — never commit it.
+
+aws_region  = "us-east-1"
+app_name    = "infaq"
+environment = "production"
+
+# Strong random password for RDS. Generate with:
+#   openssl rand -base64 32 | tr -d '+/=' | head -c 32
+db_password = "CHANGE_ME_use_openssl_rand"
+
+# Fargate sizing — 512 CPU / 1024 MB memory is a good starting point.
+# Upgrade to 1024 / 2048 if you see OOM kills or high CPU throttling.
+fargate_cpu    = 512
+fargate_memory = 1024
+desired_count  = 1
+
+# Approximate monthly AWS costs at these defaults (us-east-1, 2025 pricing):
+#   NAT Gateway:       ~$35  (data + hourly)
+#   RDS db.t3.micro:   ~$13
+#   ElastiCache t3.micro: ~$12
+#   Fargate 0.5vCPU/1GB: ~$15
+#   ALB:               ~$16  (LCU + hourly)
+#   ECR storage:       ~$1
+#   CloudWatch logs:   ~$1
+#   ─────────────────────────
+#   Total:             ~$93/month  (vs. Render free tier)
+#
+# To reduce costs:
+#   - Use a VPC NAT instance instead of NAT Gateway (~$5 vs $35).
+#   - Switch to db.t4g.micro and cache.t4g.micro (Graviton, ~20% cheaper).
+#   - Set desired_count = 0 for staging when not in use.

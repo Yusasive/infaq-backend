@@ -1,7 +1,37 @@
 import { PartialType } from '@nestjs/swagger';
-import { IsOptional, IsArray, IsString, MaxLength, ArrayMaxSize } from 'class-validator';
+import {
+  IsOptional,
+  IsArray,
+  IsString,
+  MaxLength,
+  ArrayMaxSize,
+  ValidateNested,
+  IsInt,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Type } from 'class-transformer';
 import { CreateCampaignDto } from './create-campaign.dto';
+
+export class MilestoneDto {
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  id?: string;
+
+  @ApiProperty()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(100)
+  label: string;
+
+  @ApiProperty({ description: 'Target amount in kobo' })
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  targetKobo: number;
+}
 
 export class UpdateCampaignDto extends PartialType(CreateCampaignDto) {
   @ApiPropertyOptional({ description: 'Cloudinary URLs (max 3)', type: [String] })
@@ -10,6 +40,14 @@ export class UpdateCampaignDto extends PartialType(CreateCampaignDto) {
   @ArrayMaxSize(3)
   @IsString({ each: true })
   coverImages?: string[];
+
+  @ApiPropertyOptional({ description: 'Campaign milestones (max 3)', type: [MilestoneDto] })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @ValidateNested({ each: true })
+  @Type(() => MilestoneDto)
+  milestones?: MilestoneDto[];
 }
 
 export class AddBankDetailDto {

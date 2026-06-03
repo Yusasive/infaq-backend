@@ -1,9 +1,19 @@
-import { Injectable, Logger } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ForbiddenException,
+} from '@nestjs/common';
 import { CampaignStatus } from '@prisma/client';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
+import { AuthService } from '../auth/auth.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { sanitizeHtml } from '../../common/utils/sanitize.util';
+import { EmailJobType, UserRole } from '@infaq/types';
 
 @Injectable()
 export class AdminService {
@@ -13,6 +23,8 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly verificationService: CampaignVerificationService,
+    private readonly authService: AuthService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ── Dashboard Stats ────────────────────────────────────────────────────────
@@ -117,22 +129,170 @@ export class AdminService {
     return csv;
   }
 
-  // ── Post campaign update ───────────────────────────────────────────────────
+  // ── Post campaign update (admin direct — immediately published) ───────────
 
   async postCampaignUpdate(
     campaignId: string,
     adminId: string,
     data: { title: string; body: string; imageUrl?: string },
   ) {
-    return this.prisma.campaignUpdate.create({
+    const update = await this.prisma.campaignUpdate.create({
       data: {
         campaignId,
         title: data.title,
-        body: data.body,
+        body: sanitizeHtml(data.body),
         imageUrl: data.imageUrl,
         postedById: adminId,
+        status: 'PUBLISHED',
       },
     });
+
+    await this.notifyDonorsOfUpdate(campaignId, update.title);
+    return update;
+  }
+
+  // ── Campaign update approval queue ────────────────────────────────────────
+
+  async getPendingUpdates(page = 1, limit = 20) {
+    const { skip, take } = paginate(page, limit);
+    const where = { status: 'PENDING' as const };
+
+    const [updates, total] = await this.prisma.$transaction([
+      this.prisma.campaignUpdate.findMany({
+        where,
+        orderBy: { createdAt: 'asc' },
+        skip,
+        take,
+        include: {
+          campaign: { select: { id: true, title: true, slug: true, status: true } },
+        },
+      }),
+      this.prisma.campaignUpdate.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(updates, total, page, limit);
+  }
+
+  async approveUpdate(updateId: string, _adminId: string) {
+    const update = await this.prisma.campaignUpdate.findUnique({
+      where: { id: updateId },
+      include: { campaign: { select: { id: true, title: true, slug: true } } },
+    });
+    if (!update) throw new NotFoundException('Campaign update not found');
+    if (update.status !== 'PENDING') {
+      throw new BadRequestException(`Update is already ${update.status}`);
+    }
+
+    const published = await this.prisma.campaignUpdate.update({
+      where: { id: updateId },
+      data: { status: 'PUBLISHED' },
+    });
+
+    await this.notifyDonorsOfUpdate(update.campaignId, update.title);
+    return published;
+  }
+
+  async rejectUpdate(updateId: string, _adminId: string, reason: string) {
+    const update = await this.prisma.campaignUpdate.findUnique({
+      where: { id: updateId },
+    });
+    if (!update) throw new NotFoundException('Campaign update not found');
+    if (update.status !== 'PENDING') {
+      throw new BadRequestException(`Update is already ${update.status}`);
+    }
+
+    const rejected = await this.prisma.campaignUpdate.update({
+      where: { id: updateId },
+      data: { status: 'REJECTED', rejectionReason: reason },
+    });
+
+    // Notify the campaigner
+    const campaigner = await this.prisma.user.findUnique({ where: { id: update.postedById } });
+    if (campaigner) {
+      await this.notifications.enqueueEmail({
+        type: EmailJobType.CAMPAIGN_UPDATE,
+        to: campaigner.email,
+        payload: {
+          name: campaigner.firstName ?? 'Campaigner',
+          updateTitle: update.title,
+          reason,
+          isRejection: true,
+        },
+      });
+    }
+
+    return rejected;
+  }
+
+  private async notifyDonorsOfUpdate(campaignId: string, updateTitle: string): Promise<void> {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { title: true, slug: true },
+    });
+    if (!campaign) return;
+
+    // Find opted-in donors: donors with CAMPAIGN_UPDATE pref for this campaign, or global pref enabled
+    const optedInDonorIds = await this.prisma.notificationPreference.findMany({
+      where: {
+        type: 'CAMPAIGN_UPDATE',
+        enabled: true,
+        OR: [{ campaignId }, { campaignId: null }],
+      },
+      select: { userId: true },
+    });
+
+    if (!optedInDonorIds.length) return;
+
+    const donorIds = [...new Set(optedInDonorIds.map((p) => p.userId))];
+    const donors = await this.prisma.user.findMany({
+      where: { id: { in: donorIds }, deletedAt: null },
+      select: { id: true, email: true, firstName: true },
+    });
+
+    await this.notifications.enqueueEmailBatch(
+      donors.map((d) => ({
+        type: EmailJobType.CAMPAIGN_UPDATE,
+        to: d.email,
+        payload: {
+          name: d.firstName ?? 'Donor',
+          campaignTitle: campaign.title,
+          updateTitle,
+          campaignUrl: `/campaigns/${campaign.slug}`,
+        },
+      })),
+    );
+  }
+
+  // ── SUPER_ADMIN: force-invalidate all sessions for a user ─────────────────
+
+  async invalidateUserSessions(targetUserId: string, actorRole: string): Promise<void> {
+    if (actorRole !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can remotely invalidate sessions');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+
+    await this.authService.invalidateAllUserTokens(targetUserId);
+  }
+
+  // ── SUPER_ADMIN: reset MFA for an admin who is locked out ────────────────
+
+  async resetAdminMfa(targetUserId: string, actorRole: string): Promise<void> {
+    if (actorRole !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can reset admin MFA');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.role === UserRole.DONOR) {
+      throw new BadRequestException('MFA reset only applies to admin accounts');
+    }
+
+    await this.prisma.user.update({
+      where: { id: targetUserId },
+      data: { mfaEnabled: false, mfaSecret: null },
+    });
+
+    this.logger.warn(`MFA reset for user ${targetUserId} by SUPER_ADMIN actor`);
   }
 
   // ── Get single campaign by ID (admin view) ────────────────────────────────

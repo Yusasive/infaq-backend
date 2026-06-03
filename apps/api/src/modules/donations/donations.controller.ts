@@ -7,11 +7,13 @@ import {
   Body,
   Query,
   Req,
+  Res,
   UseGuards,
   UseInterceptors,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { Response } from 'express';
 import {
   ApiTags,
   ApiOperation,
@@ -19,6 +21,7 @@ import {
   ApiQuery,
   ApiOkResponse,
   ApiCreatedResponse,
+  ApiProduces,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
@@ -31,6 +34,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { IdempotencyInterceptor } from '../../common/interceptors/idempotency.interceptor';
 import { JwtPayload } from '@infaq/types';
+import { UpsertNotificationPreferenceDto } from './dto/notification-preference.dto';
 
 @ApiTags('Donations')
 @Controller()
@@ -238,6 +242,27 @@ export class DonationsController {
 
   @Public()
   @UseGuards(OptionalJwtAuthGuard)
+  @Get('donations/receipt/:id/pdf')
+  @ApiProduces('application/pdf')
+  @ApiOperation({
+    summary: 'Download donation receipt as PDF — Bearer token or ?token= signed URL',
+  })
+  @ApiQuery({ name: 'token', required: false })
+  async getReceiptPdf(
+    @Param('id') id: string,
+    @Query('token') token: string | undefined,
+    @Req() req: Request & { user?: JwtPayload },
+    @Res() res: Response,
+  ) {
+    const donorId = (req as unknown as { user?: JwtPayload }).user?.sub ?? null;
+    const pdfBuffer = await this.donationsService.getReceiptPdf(id, donorId, token ?? null);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="receipt-${id}.pdf"`);
+    res.send(pdfBuffer);
+  }
+
+  @Public()
+  @UseGuards(OptionalJwtAuthGuard)
   @Get('donations/receipt/:id')
   @ApiOperation({
     summary: 'Get donation receipt — authenticated via Bearer token or ?token= signed URL',
@@ -274,5 +299,57 @@ export class DonationsController {
   ) {
     const donorId = req.user?.sub ?? null;
     return this.donationsService.getReceipt(id, donorId, token ?? null);
+  }
+
+  @Get('me/donations/export')
+  @ApiBearerAuth('access-token')
+  @ApiProduces('application/pdf')
+  @ApiOperation({ summary: 'Export all donation history as PDF' })
+  async exportMyDonations(@CurrentUser() user: JwtPayload, @Res() res: Response) {
+    const pdfBuffer = await this.donationsService.getMyDonationsExport(user.sub);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'attachment; filename="donation-history.pdf"');
+    res.send(pdfBuffer);
+  }
+
+  @Get('me/notification-preferences')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'List notification preferences for the authenticated user' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          { id: 'cuid_example', campaignId: null, type: 'DONATION_RECEIPT', enabled: true },
+          {
+            id: 'cuid_example2',
+            campaignId: 'cuid_campaign',
+            type: 'CAMPAIGN_UPDATE',
+            enabled: false,
+          },
+        ],
+      },
+    },
+  })
+  getNotificationPreferences(@CurrentUser() user: JwtPayload) {
+    return this.donationsService.getNotificationPreferences(user.sub);
+  }
+
+  @Patch('me/notification-preferences')
+  @ApiBearerAuth('access-token')
+  @ApiOperation({ summary: 'Upsert a notification preference for the authenticated user' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', campaignId: null, type: 'DONATION_RECEIPT', enabled: false },
+      },
+    },
+  })
+  upsertNotificationPreference(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: UpsertNotificationPreferenceDto,
+  ) {
+    return this.donationsService.upsertNotificationPreference(user.sub, dto);
   }
 }

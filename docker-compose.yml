@@ -47,6 +47,14 @@ services:
       timeout: 5s
       retries: 5
 
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: infaq_mailpit
+    restart: unless-stopped
+    ports:
+      - '1025:1025'  # SMTP — matches SMTP_HOST=localhost SMTP_PORT=1025 in .env
+      - '8025:8025'  # Web inbox — open http://localhost:8025 to read emails
+
 volumes:
   postgres_data:
   postgres_test_data:

@@ -123,6 +123,15 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  async incr(key: string): Promise<number> {
+    try {
+      return await this.client.incr(key);
+    } catch (err) {
+      this.logger.error(`Redis incr error for key ${key}:`, (err as Error).message);
+      return 0;
+    }
+  }
+
   // ── User-level revocation fence ──────────────────────────────────────────────
   // Lets invalidateAllUserTokens also fence off existing access tokens without
   // individually blacklisting each JTI. Any token whose iat < fence is rejected.

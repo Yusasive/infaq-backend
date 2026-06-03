@@ -463,7 +463,7 @@ export class AuthService {
     });
   }
 
-  private async invalidateAllUserTokens(userId: string): Promise<void> {
+  async invalidateAllUserTokens(userId: string): Promise<void> {
     await this.prisma.refreshToken.deleteMany({ where: { userId } });
     // Fence out all access tokens issued before now. TTL matches the max access-token
     // lifetime (24h) so the key auto-expires and doesn't persist indefinitely.

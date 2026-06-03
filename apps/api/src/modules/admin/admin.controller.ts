@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Delete,
   Param,
   Body,
   Query,
@@ -28,6 +29,7 @@ import {
   PostCampaignUpdateDto,
   AdminActionNoteDto,
   AdminCreateCampaignDto,
+  RejectUpdateDto,
 } from './dto/admin-campaign.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -256,5 +258,76 @@ export class AdminController {
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', `attachment; filename="donors-${id}.csv"`);
     res.send(csv);
+  }
+
+  // ── Campaign update approval queue ────────────────────────────────────────
+
+  @Get('campaigns/updates')
+  @ApiOperation({ summary: 'List campaign updates pending admin approval' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [{ id: 'cuid_1', title: 'First batch done!', status: 'PENDING' }],
+          total: 1,
+        },
+      },
+    },
+  })
+  getPendingUpdates(@Query('page') page = 1, @Query('limit') limit = 20) {
+    return this.adminService.getPendingUpdates(Number(page), Number(limit));
+  }
+
+  @Patch('campaigns/updates/:updateId/approve')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Approve a campaigner-submitted update (publishes it + notifies donors)',
+  })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { id: 'cuid_1', status: 'PUBLISHED' } } },
+  })
+  approveUpdate(@Param('updateId') updateId: string, @CurrentUser() user: JwtPayload) {
+    return this.adminService.approveUpdate(updateId, user.sub);
+  }
+
+  @Patch('campaigns/updates/:updateId/reject')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reject a campaigner-submitted update with a reason' })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { id: 'cuid_1', status: 'REJECTED' } } },
+  })
+  rejectUpdate(
+    @Param('updateId') updateId: string,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: RejectUpdateDto,
+  ) {
+    return this.adminService.rejectUpdate(updateId, user.sub, dto.reason);
+  }
+
+  // ── SUPER_ADMIN: session invalidation + MFA reset ─────────────────────────
+
+  @Post('users/:userId/sessions/invalidate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Force-invalidate all sessions for a user (SUPER_ADMIN only)' })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { message: 'Sessions invalidated' } } },
+  })
+  invalidateUserSessions(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+    return this.adminService
+      .invalidateUserSessions(userId, user.role)
+      .then(() => ({ message: 'All sessions for user have been invalidated' }));
+  }
+
+  @Delete('users/:userId/mfa')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Reset MFA for a locked-out admin (SUPER_ADMIN only)' })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'MFA reset' } } } })
+  resetAdminMfa(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+    return this.adminService
+      .resetAdminMfa(userId, user.role)
+      .then(() => ({ message: 'MFA has been reset. User must re-enrol.' }));
   }
 }

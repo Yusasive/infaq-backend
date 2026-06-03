@@ -27,6 +27,7 @@ import { Throttle } from '@nestjs/throttler';
 import { CampaignsService } from './campaigns.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
 import { UpdateCampaignDto, AddBankDetailDto, AddDocumentDto } from './dto/update-campaign.dto';
+import { PostCampaignUpdateDto } from '../admin/dto/admin-campaign.dto';
 import { QueryCampaignsDto } from './dto/query-campaigns.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { IsCampaignerGuard } from '../auth/guards/is-campaigner.guard';
@@ -83,6 +84,29 @@ export class CampaignsController {
   }
 
   @Public()
+  @Get('campaigns/:id/updates')
+  @ApiOperation({ summary: 'List published campaign updates (public)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_1',
+            title: 'First 250 Qurans distributed!',
+            body: '<p>Alhamdulillah...</p>',
+            imageUrl: null,
+            createdAt: '2026-05-20T12:00:00.000Z',
+          },
+        ],
+      },
+    },
+  })
+  getCampaignUpdates(@Param('id') id: string) {
+    return this.campaignsService.getCampaignUpdates(id);
+  }
+
+  @Public()
   @Get('campaigns/:slug')
   @ApiOperation({ summary: 'Get campaign by slug with stats' })
   @ApiOkResponse({
@@ -111,6 +135,17 @@ export class CampaignsController {
   })
   findBySlug(@Param('slug') slug: string) {
     return this.campaignsService.findBySlug(slug);
+  }
+
+  @Public()
+  @Post('campaigns/:id/share')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Increment share counter for a campaign' })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { shares: 42 } } },
+  })
+  recordShare(@Param('id') id: string) {
+    return this.campaignsService.recordShare(id);
   }
 
   @Public()
@@ -231,6 +266,47 @@ export class CampaignsController {
     @Body() dto: AddDocumentDto,
   ) {
     return this.campaignsService.addDocument(id, user.sub, dto);
+  }
+
+  @Post('campaigns/:id/reopen')
+  @UseGuards(IsCampaignerGuard)
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Reopen rejected campaign back to DRAFT for editing (REJECTED → DRAFT)',
+  })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { status: 'DRAFT' } } },
+  })
+  reopen(@Param('id') id: string, @CurrentUser() user: JwtPayload) {
+    return this.campaignsService.reopen(id, user.sub);
+  }
+
+  @Post('campaigns/:id/updates')
+  @UseGuards(IsCampaignerGuard)
+  @HttpCode(HttpStatus.CREATED)
+  @ApiBearerAuth('access-token')
+  @ApiOperation({
+    summary: 'Campaigner submits a campaign update for admin approval (LIVE campaigns only)',
+  })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          status: 'PENDING',
+          title: 'First batch distributed!',
+        },
+      },
+    },
+  })
+  submitUpdate(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: PostCampaignUpdateDto,
+  ) {
+    return this.campaignsService.submitCampaignUpdate(id, user.sub, dto);
   }
 
   @Post('campaigns/:id/submit')

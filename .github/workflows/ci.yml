@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, staging, dev]
   pull_request:
-    branches: [main, develop]
+    branches: [main, staging]
 
 env:
   PNPM_VERSION: 9
@@ -86,44 +86,129 @@ jobs:
           PAYSTACK_PUBLIC_KEY: pk_test_placeholder
           PAYSTACK_WEBHOOK_SECRET: test_webhook_secret
           CLOUDINARY_URL: cloudinary://key:secret@cloud
-          SMTP_HOST: smtp.example.com
-          SMTP_PORT: "587"
-          SMTP_USER: test@example.com
-          SMTP_PASS: test_password
+          EMAIL_DRIVER: smtp
           EMAIL_FROM: noreply@infaq.ng
+          SMTP_HOST: localhost
+          SMTP_PORT: "1025"
+          SMTP_USER: ""
+          SMTP_PASS: ""
 
       - name: Build
         run: pnpm build
 
-  # Render auto-deploys when commits land on the connected branch.
-  # Use a deploy hook to trigger it explicitly from CI if needed:
-  #   curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}"
+  # ── AWS ECS Deployments ──────────────────────────────────────────────────────
+  # Required GitHub Actions secrets (set under repo Settings → Secrets):
+  #   AWS_ACCESS_KEY_ID       — IAM user with ECR push + ECS deploy permissions
+  #   AWS_SECRET_ACCESS_KEY
+  #   AWS_REGION              — e.g. us-east-1
+  #   ECR_REPOSITORY_URL      — from `terraform output ecr_repository_url`
+  #   ECS_CLUSTER             — from `terraform output ecs_cluster_name`
+  #   ECS_SERVICE             — from `terraform output ecs_service_name`
+  #   ECS_TASK_DEFINITION     — from `terraform output ecs_task_definition_family`
+  #   ECS_CONTAINER_NAME      — infaq-api
+
   deploy-staging:
-    name: Deploy to Staging
+    name: Deploy to Staging (ECS)
     runs-on: ubuntu-latest
     needs: validate
-    if: github.ref == 'refs/heads/develop'
+    if: github.ref == 'refs/heads/staging'
     environment: staging
     steps:
-      - name: Trigger Render staging deploy
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image
+        id: push
+        env:
+          IMAGE_URI: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
         run: |
-          if [ -n "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}" ]; then
-            curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK_STAGING }}"
-          else
-            echo "RENDER_DEPLOY_HOOK_STAGING not set — Render auto-deploys via GitHub integration"
-          fi
+          docker build -f apps/api/Dockerfile -t $IMAGE_URI .
+          docker push $IMAGE_URI
+          echo "image=$IMAGE_URI" >> $GITHUB_OUTPUT
+
+      - name: Download current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query taskDefinition \
+            > task-def.json
+
+      - name: Inject new image into task definition
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: ${{ secrets.ECS_CONTAINER_NAME }}
+          image: ${{ steps.push.outputs.image }}
+
+      - name: Deploy to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: ${{ secrets.ECS_SERVICE }}
+          cluster: ${{ secrets.ECS_CLUSTER }}
+          wait-for-service-stability: true
 
   deploy-production:
-    name: Deploy to Production
+    name: Deploy to Production (ECS)
     runs-on: ubuntu-latest
     needs: validate
     if: github.ref == 'refs/heads/main'
     environment: production
     steps:
-      - name: Trigger Render production deploy
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push Docker image
+        id: push
+        env:
+          IMAGE_URI: ${{ secrets.ECR_REPOSITORY_URL }}:${{ github.sha }}
         run: |
-          if [ -n "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}" ]; then
-            curl -X POST "${{ secrets.RENDER_DEPLOY_HOOK_PRODUCTION }}"
-          else
-            echo "RENDER_DEPLOY_HOOK_PRODUCTION not set — Render auto-deploys via GitHub integration"
-          fi
+          docker build -f apps/api/Dockerfile -t $IMAGE_URI .
+          docker push $IMAGE_URI
+          echo "image=$IMAGE_URI" >> $GITHUB_OUTPUT
+
+      - name: Download current task definition
+        run: |
+          aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query taskDefinition \
+            > task-def.json
+
+      - name: Inject new image into task definition
+        id: task-def
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: task-def.json
+          container-name: ${{ secrets.ECS_CONTAINER_NAME }}
+          image: ${{ steps.push.outputs.image }}
+
+      - name: Deploy to ECS
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v1
+        with:
+          task-definition: ${{ steps.task-def.outputs.task-definition }}
+          service: ${{ secrets.ECS_SERVICE }}
+          cluster: ${{ secrets.ECS_CLUSTER }}
+          wait-for-service-stability: true

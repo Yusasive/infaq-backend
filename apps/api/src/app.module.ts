@@ -11,6 +11,7 @@ import { PaymentsModule } from './modules/payments/payments.module';
 import { WithdrawalsModule } from './modules/withdrawals/withdrawals.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { KycModule } from './modules/kyc/kyc.module';
 import { QueueModule } from './modules/queue/queue.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { HealthModule } from './modules/health/health.module';
@@ -52,6 +53,7 @@ import { CorrelationIdMiddleware } from './common/middleware/correlation-id.midd
     WithdrawalsModule,
     NotificationsModule,
     AdminModule,
+    KycModule,
     UploadsModule,
     HealthModule,
   ],

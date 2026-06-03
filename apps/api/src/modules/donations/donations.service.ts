@@ -19,6 +19,12 @@ import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.
 import { generateSecureToken } from '../../common/utils/crypto.util';
 import { EmailJobType } from '@infaq/types';
 import { InitiateDonationDto } from './dto/initiate-donation.dto';
+import {
+  buildReceiptPdf,
+  buildDonationHistoryPdf,
+  DonationHistoryRow,
+} from '../../common/utils/pdf.util';
+import { UpsertNotificationPreferenceDto } from './dto/notification-preference.dto';
 
 @Injectable()
 export class DonationsService {
@@ -423,5 +429,88 @@ export class DonationsService {
       createdAt: donation.createdAt,
       campaign: donation.campaign,
     };
+  }
+
+  // ── PDF Receipt ───────────────────────────────────────────────────────────
+
+  async getReceiptPdf(
+    donationId: string,
+    donorId: string | null,
+    token: string | null,
+  ): Promise<Buffer> {
+    const receipt = await this.getReceipt(donationId, donorId, token);
+
+    return buildReceiptPdf({
+      reference: receipt.reference,
+      donorName: receipt.donorName ?? 'Anonymous',
+      donorEmail: '', // email hidden in PDF for privacy
+      amountKobo: BigInt(receipt.amountKobo),
+      currency: receipt.currency,
+      campaignTitle: (receipt.campaign as { title: string }).title,
+      campaignSlug: (receipt.campaign as { slug: string }).slug,
+      createdAt: new Date(receipt.createdAt),
+    });
+  }
+
+  // ── Donation history PDF export ───────────────────────────────────────────
+
+  async getMyDonationsExport(donorId: string): Promise<Buffer> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: donorId },
+      select: { firstName: true, lastName: true },
+    });
+
+    const donations = await this.prisma.donation.findMany({
+      where: { donorId, status: DonationStatus.SUCCESSFUL },
+      orderBy: { createdAt: 'desc' },
+      include: { campaign: { select: { title: true } } },
+    });
+
+    const rows: DonationHistoryRow[] = donations.map((d) => ({
+      reference: d.gatewayReference,
+      campaignTitle: d.campaign?.title ?? 'Unknown',
+      amountKobo: d.amountKobo,
+      currency: d.currency,
+      createdAt: d.createdAt,
+      isRecurring: d.isRecurring,
+    }));
+
+    const name = [user?.firstName, user?.lastName].filter(Boolean).join(' ') || 'Donor';
+    return buildDonationHistoryPdf(name, rows);
+  }
+
+  // ── Notification preferences ──────────────────────────────────────────────
+
+  async getNotificationPreferences(userId: string) {
+    return this.prisma.notificationPreference.findMany({
+      where: { userId },
+      orderBy: [{ campaignId: 'asc' }, { type: 'asc' }],
+    });
+  }
+
+  async upsertNotificationPreference(userId: string, dto: UpsertNotificationPreferenceDto) {
+    const type = dto.type as 'CAMPAIGN_UPDATE' | 'DONATION_RECEIPT';
+
+    if (!dto.campaignId) {
+      // Prisma compound unique keys don't support null fields; use findFirst + upsert by id
+      const existing = await this.prisma.notificationPreference.findFirst({
+        where: { userId, campaignId: null, type },
+      });
+      if (existing) {
+        return this.prisma.notificationPreference.update({
+          where: { id: existing.id },
+          data: { enabled: dto.enabled },
+        });
+      }
+      return this.prisma.notificationPreference.create({
+        data: { userId, campaignId: null, type, enabled: dto.enabled },
+      });
+    }
+
+    return this.prisma.notificationPreference.upsert({
+      where: { userId_campaignId_type: { userId, campaignId: dto.campaignId, type } },
+      create: { userId, campaignId: dto.campaignId, type, enabled: dto.enabled },
+      update: { enabled: dto.enabled },
+    });
   }
 }

@@ -17,6 +17,7 @@ import { decrypt } from '../../common/utils/crypto.util';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { formatKoboToNaira } from '../../common/utils/money.util';
 import { EmailJobType, UserRole } from '@infaq/types';
+import { KYC_MONTHLY_WITHDRAWAL_KOBO } from '../../common/constants/kyc.constants';
 import {
   CreateWithdrawalDto,
   ApproveWithdrawalDto,
@@ -48,6 +49,43 @@ export class WithdrawalsService {
     }
     if (!campaign.bankDetails) {
       throw new BadRequestException('Campaign has no bank details on file');
+    }
+
+    // Enforce KYC tier monthly withdrawal limit against the campaign owner
+    const owner = await this.prisma.user.findUnique({
+      where: { id: campaign.createdById },
+      select: { campaignerTier: true },
+    });
+    const monthlyLimit = KYC_MONTHLY_WITHDRAWAL_KOBO[owner!.campaignerTier];
+    if (monthlyLimit === 0n) {
+      throw new ForbiddenException(
+        'The campaign owner must complete KYC verification before any withdrawal can be processed.',
+      );
+    }
+
+    const startOfMonth = new Date();
+    startOfMonth.setDate(1);
+    startOfMonth.setHours(0, 0, 0, 0);
+
+    const monthlyTotal = await this.prisma.withdrawal.aggregate({
+      where: {
+        campaign: { createdById: campaign.createdById },
+        status: {
+          in: [WithdrawalStatus.PENDING, WithdrawalStatus.APPROVED, WithdrawalStatus.DISBURSED],
+        },
+        createdAt: { gte: startOfMonth },
+      },
+      _sum: { amountKobo: true },
+    });
+    const alreadyWithdrawn = monthlyTotal._sum.amountKobo ?? 0n;
+    const requestedKobo = BigInt(dto.amountKobo);
+
+    if (alreadyWithdrawn + requestedKobo > monthlyLimit) {
+      throw new ForbiddenException(
+        `Monthly withdrawal limit for this campaign owner's tier: ₦${formatKoboToNaira(monthlyLimit)}. ` +
+          `Already withdrawn this month: ₦${formatKoboToNaira(alreadyWithdrawn)}. ` +
+          `Remaining: ₦${formatKoboToNaira(monthlyLimit - alreadyWithdrawn)}.`,
+      );
     }
 
     // Check available balance (total raised - total disbursed/approved withdrawals)
@@ -287,6 +325,18 @@ export class WithdrawalsService {
     }
 
     return updated;
+  }
+
+  // ── Withdrawal audit trail ───────────────────────────────────────────────
+
+  async getAuditLog(withdrawalId: string) {
+    const withdrawal = await this.prisma.withdrawal.findUnique({ where: { id: withdrawalId } });
+    if (!withdrawal) throw new NotFoundException('Withdrawal not found');
+
+    return this.prisma.withdrawalAuditLog.findMany({
+      where: { withdrawalId },
+      orderBy: { createdAt: 'asc' },
+    });
   }
 
   // ── Available balance ─────────────────────────────────────────────────────

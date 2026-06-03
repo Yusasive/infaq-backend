@@ -1,0 +1,17 @@
+# Local variable overrides — contains db_password and other secrets
+terraform.tfvars
+
+# Terraform working directory
+.terraform/
+.terraform.lock.hcl
+
+# State files — use remote state (S3) instead of committing these
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+
+# Plan files can contain secrets in plaintext
+*.tfplan
+
+# Temporary secrets file used to seed Secrets Manager — delete after use
+app-secrets.json

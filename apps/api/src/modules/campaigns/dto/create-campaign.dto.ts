@@ -8,6 +8,9 @@ import {
   MaxLength,
   MinLength,
   IsDateString,
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
@@ -96,4 +99,11 @@ export class CreateCampaignDto {
   @IsOptional()
   @IsDateString()
   endDate?: string;
+
+  @ApiProperty({ description: 'Cloudinary URLs (min 1, max 3)', type: [String] })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @IsString({ each: true })
+  coverImages: string[];
 }
