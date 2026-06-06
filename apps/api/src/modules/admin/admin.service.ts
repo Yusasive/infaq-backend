@@ -302,6 +302,8 @@ export class AdminService {
       where: { id, deletedAt: null },
       include: {
         createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
+        documents: true,
+        bankDetails: true,
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
       },
     });

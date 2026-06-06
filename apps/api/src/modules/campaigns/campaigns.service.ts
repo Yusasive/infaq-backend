@@ -90,6 +90,7 @@ export class CampaignsService {
       include: {
         milestones: true,
         updates: { orderBy: { createdAt: 'desc' }, take: 5 },
+        documents: true,
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
       },
     });
@@ -375,7 +376,7 @@ export class CampaignsService {
   async findMyOne(campaignId: string, userId: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, createdById: userId, deletedAt: null },
-      include: { bankDetails: true },
+      include: { bankDetails: true, documents: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
