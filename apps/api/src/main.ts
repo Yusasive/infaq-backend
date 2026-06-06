@@ -52,10 +52,23 @@ async function bootstrap() {
   );
 
   // ── CORS ──────────────────────────────────────────────────────────────────
-  const allowedOrigins =
-    nodeEnv === 'production'
-      ? ['https://infaq.ng', 'https://www.infaq.ng', 'https://staging.infaq.ng']
-      : [appUrl, 'http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002'];
+  const extraOrigins = configService
+    .get<string>('CORS_ORIGINS', '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  const allowedOrigins = [
+    ...(nodeEnv === 'production'
+      ? [
+          'https://infaq.ng',
+          'https://www.infaq.ng',
+          'https://infaq.vercel.app',
+          'http://localhost:3000',
+        ]
+      : [appUrl, 'http://localhost:3000', 'http://localhost:3001', 'http://localhost:3002']),
+    ...extraOrigins,
+  ];
 
   app.enableCors({
     origin: allowedOrigins,
