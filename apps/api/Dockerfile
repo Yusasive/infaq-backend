@@ -24,21 +24,24 @@ RUN pnpm prune --prod
 FROM base AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-ENV PATH="/app/apps/api/node_modules/.bin:/app/node_modules/.bin:$PATH"
 
 COPY package.json pnpm-workspace.yaml ./
-COPY apps/api/package.json           ./apps/api/
-COPY packages/types/package.json     ./packages/types/
+COPY apps/api/package.json            ./apps/api/
+COPY packages/types/package.json      ./packages/types/
 COPY packages/validators/package.json ./packages/validators/
-COPY packages/config/package.json    ./packages/config/
+COPY packages/config/package.json     ./packages/config/
 
-COPY --from=builder /app/node_modules          ./node_modules
-COPY --from=builder /app/apps/api/dist         ./apps/api/dist
-COPY --from=builder /app/apps/api/prisma       ./apps/api/prisma
-COPY --from=builder /app/packages/types/dist   ./packages/types/dist
+COPY --from=builder /app/node_modules        ./node_modules
+COPY --from=builder /app/apps/api/dist       ./apps/api/dist
+COPY --from=builder /app/apps/api/prisma     ./apps/api/prisma
+COPY --from=builder /app/packages/types/dist ./packages/types/dist
+
+# Install prisma CLI globally for reliable migration execution
+# (avoids pnpm virtual store module resolution issues at runtime)
+RUN npm install -g prisma@5
 
 WORKDIR /app/apps/api
 
 EXPOSE 3001
 
-CMD ["sh", "-c", "node -e \"require('child_process').execFileSync(process.execPath,[require.resolve('prisma/build/index.js'),'migrate','deploy','--schema','./prisma/schema.prisma'],{stdio:'inherit',cwd:'/app/apps/api'})\" && node dist/main"]
+CMD ["sh", "-c", "prisma migrate deploy --schema=./prisma/schema.prisma && node dist/main"]
