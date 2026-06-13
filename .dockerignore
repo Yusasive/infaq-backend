@@ -1,0 +1,34 @@
+# Dependencies
+node_modules
+**/node_modules
+
+# Build outputs
+dist
+**/dist
+build
+**/build
+.turbo
+**/.turbo
+
+# Git
+.git
+.gitignore
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Terraform
+infra/
+
+# Test files
+**/*.test.ts
+**/*.spec.ts
+**/__tests__
+
+# Misc
+.DS_Store
+*.log
+coverage
+**/coverage

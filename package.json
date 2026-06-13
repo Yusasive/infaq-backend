@@ -14,7 +14,7 @@
     "format": "prettier --write \"**/*.{ts,tsx,json,md}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,json,md}\"",
     "clean": "turbo run clean && rm -rf node_modules",
-    "prepare": "is-ci || husky"
+    "prepare": "is-ci || husky || true"
   },
   "devDependencies": {
     "@commitlint/cli": "^19.0.0",
