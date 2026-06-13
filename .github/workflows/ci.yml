@@ -55,6 +55,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Generate Prisma client
+        run: pnpm --filter @infaq/api run prisma:generate
+        env:
+          DATABASE_URL: postgresql://infaq:infaq_secret@localhost:5433/infaq_test
+
       - name: Format check
         run: pnpm format:check
 
@@ -63,11 +68,6 @@ jobs:
 
       - name: Lint
         run: pnpm lint
-
-      - name: Generate Prisma client
-        run: pnpm --filter @infaq/api run prisma:generate
-        env:
-          DATABASE_URL: postgresql://infaq:infaq_secret@localhost:5433/infaq_test
 
       - name: Run migrations (test DB)
         run: pnpm --filter @infaq/api run prisma:deploy
