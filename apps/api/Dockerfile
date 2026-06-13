@@ -24,7 +24,7 @@ RUN npm install -g pnpm@9
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV PATH="/app/node_modules/.bin:$PATH"
+ENV PATH="/app/apps/api/node_modules/.bin:/app/node_modules/.bin:$PATH"
 
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY apps/api/package.json ./apps/api/
