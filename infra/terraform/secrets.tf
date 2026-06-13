@@ -6,7 +6,7 @@
 resource "aws_secretsmanager_secret" "infra" {
   name                    = "${var.app_name}/${var.environment}/infra"
   description             = "Database and cache connection strings — managed by Terraform"
-  recovery_window_in_days = 7
+  recovery_window_in_days = local.is_production ? 7 : 0
 }
 
 resource "aws_secretsmanager_secret_version" "infra" {
@@ -62,5 +62,5 @@ resource "aws_secretsmanager_secret_version" "infra" {
 resource "aws_secretsmanager_secret" "app" {
   name                    = "${var.app_name}/${var.environment}/app"
   description             = "Application secrets — fill manually after first terraform apply"
-  recovery_window_in_days = 7
+  recovery_window_in_days = local.is_production ? 7 : 0
 }

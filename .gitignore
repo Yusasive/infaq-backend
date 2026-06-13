@@ -34,6 +34,9 @@ coverage/
 staging.md
 production.md
 
-# Terraform secret var files
-infra/terraform/terraform.tfvars.production
+# Terraform secret var files (never commit real credentials)
+infra/terraform/terraform.tfvars
 infra/terraform/terraform.tfvars.staging
+infra/terraform/terraform.tfvars.production
+infra/terraform/.terraform/
+infra/terraform/.terraform.lock.hcl

@@ -131,6 +131,9 @@ importers:
       pdfkit:
         specifier: ^0.15.0
         version: 0.15.2
+      prisma:
+        specifier: ^5.13.0
+        version: 5.22.0
       qrcode:
         specifier: ^1.5.3
         version: 1.5.4
@@ -198,9 +201,6 @@ importers:
       eslint:
         specifier: ^8.57.0
         version: 8.57.1
-      prisma:
-        specifier: ^5.13.0
-        version: 5.22.0
       supertest:
         specifier: ^7.0.0
         version: 7.2.2

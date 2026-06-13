@@ -68,3 +68,9 @@ variable "ses_from_email" {
   type        = string
   default     = "noreply@infaq.ng"
 }
+
+variable "vpc_cidr" {
+  description = "VPC CIDR block — use different ranges per environment to avoid overlap (staging: 10.1.0.0/16, production: 10.0.0.0/16)"
+  type        = string
+  default     = "10.0.0.0/16"
+}
