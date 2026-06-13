@@ -30,7 +30,7 @@ COPY packages/types/package.json      ./packages/types/
 COPY packages/validators/package.json ./packages/validators/
 COPY packages/config/package.json     ./packages/config/
 
-# Fresh prod-only install so all pnpm symlinks are correctly resolved
+# Fresh prod-only install so all pnpm symlinks resolve correctly
 RUN pnpm install --frozen-lockfile --prod
 
 # Install prisma CLI globally for reliable migration execution
@@ -39,8 +39,23 @@ RUN npm install -g prisma@5
 COPY --from=builder /app/apps/api/dist       ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma     ./apps/api/prisma
 COPY --from=builder /app/packages/types/dist ./packages/types/dist
-# Generated Prisma client (query engine + JS bindings)
+# Copy generated Prisma client (standard location)
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+
+# pnpm's @prisma/client loads enums from its own virtual store path
+# (.pnpm/@prisma+client@X/node_modules/.prisma/client), not the root .prisma.
+# Sync the generated client there so CauseType / GivingType are defined.
+RUN node -e " \
+  const fs = require('fs'), p = require('path'); \
+  const base = '/app/node_modules/.pnpm'; \
+  const entry = fs.readdirSync(base).find(d => d.startsWith('@prisma+client@')); \
+  if (entry) { \
+    const dest = p.join(base, entry, 'node_modules/.prisma/client'); \
+    fs.mkdirSync(dest, { recursive: true }); \
+    fs.cpSync('/app/node_modules/.prisma/client', dest, { recursive: true, force: true }); \
+    console.log('Synced Prisma client to', dest); \
+  } \
+"
 
 WORKDIR /app/apps/api
 
