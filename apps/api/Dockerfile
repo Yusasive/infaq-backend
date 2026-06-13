@@ -14,6 +14,7 @@ RUN pnpm install --frozen-lockfile
 # Build
 FROM deps AS builder
 COPY . .
+RUN pnpm --filter @infaq/types build
 RUN pnpm --filter @infaq/api prisma:generate
 RUN pnpm --filter @infaq/api build
 
