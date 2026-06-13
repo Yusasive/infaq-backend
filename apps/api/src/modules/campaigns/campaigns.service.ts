@@ -90,7 +90,7 @@ export class CampaignsService {
       include: {
         milestones: { orderBy: { targetKobo: 'asc' } },
         updates: { orderBy: { createdAt: 'desc' }, take: 5 },
-        documents: { orderBy: { createdAt: 'asc' } },
+        documents: true,
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
       },
     });
@@ -376,11 +376,7 @@ export class CampaignsService {
   async findMyOne(campaignId: string, userId: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, createdById: userId, deletedAt: null },
-      include: {
-        bankDetails: true,
-        documents: { orderBy: { createdAt: 'asc' } },
-        milestones: { orderBy: { targetKobo: 'asc' } },
-      },
+      include: { bankDetails: true, documents: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
