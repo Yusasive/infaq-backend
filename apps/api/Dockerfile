@@ -1,4 +1,5 @@
 FROM node:20-alpine AS base
+RUN apk add --no-cache openssl
 RUN npm install -g pnpm@9
 WORKDIR /app
 
@@ -20,6 +21,7 @@ RUN pnpm --filter @infaq/api build
 
 # Production image
 FROM node:20-alpine AS runner
+RUN apk add --no-cache openssl
 RUN npm install -g pnpm@9
 WORKDIR /app
 
