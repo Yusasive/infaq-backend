@@ -23,6 +23,7 @@ RUN npm install -g pnpm@9
 WORKDIR /app
 
 ENV NODE_ENV=production
+ENV PATH="/app/node_modules/.bin:$PATH"
 
 COPY package.json pnpm-workspace.yaml ./
 COPY apps/api/package.json ./apps/api/
@@ -39,5 +40,5 @@ WORKDIR /app/apps/api
 
 EXPOSE 3001
 
-# Run migrations then start
-CMD ["sh", "-c", "npx prisma migrate deploy && node dist/main"]
+# Run migrations then start the server
+CMD ["sh", "-c", "prisma migrate deploy --schema=./prisma/schema.prisma && node dist/main"]

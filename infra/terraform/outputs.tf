@@ -37,3 +37,14 @@ output "app_secrets_arn" {
   description = "Secrets Manager ARN for the app secrets — fill this with your credentials"
   value       = aws_secretsmanager_secret.app.arn
 }
+
+output "deploy_user_access_key_id" {
+  description = "GitHub Actions: set as AWS_ACCESS_KEY_ID in the matching environment secrets"
+  value       = aws_iam_access_key.deploy.id
+}
+
+output "deploy_user_secret_access_key" {
+  description = "GitHub Actions: set as AWS_SECRET_ACCESS_KEY in the matching environment secrets"
+  value       = aws_iam_access_key.deploy.secret
+  sensitive   = true
+}

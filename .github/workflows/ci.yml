@@ -97,15 +97,16 @@ jobs:
         run: pnpm build
 
   # ── AWS ECS Deployments ──────────────────────────────────────────────────────
-  # Required GitHub Actions secrets (set under repo Settings → Secrets):
-  #   AWS_ACCESS_KEY_ID       — IAM user with ECR push + ECS deploy permissions
-  #   AWS_SECRET_ACCESS_KEY
+  # Required GitHub Actions secrets — set SEPARATELY under each GitHub Environment
+  # (repo Settings → Environments → staging / production):
+  #
+  #   AWS_ACCESS_KEY_ID       — from `terraform output deploy_user_access_key_id`
+  #   AWS_SECRET_ACCESS_KEY   — from `terraform output -raw deploy_user_secret_access_key`
   #   AWS_REGION              — e.g. us-east-1
   #   ECR_REPOSITORY_URL      — from `terraform output ecr_repository_url`
   #   ECS_CLUSTER             — from `terraform output ecs_cluster_name`
   #   ECS_SERVICE             — from `terraform output ecs_service_name`
   #   ECS_TASK_DEFINITION     — from `terraform output ecs_task_definition_family`
-  #   ECS_CONTAINER_NAME      — infaq-api
 
   deploy-staging:
     name: Deploy to Staging (ECS)
@@ -149,7 +150,7 @@ jobs:
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
           task-definition: task-def.json
-          container-name: ${{ secrets.ECS_CONTAINER_NAME }}
+          container-name: infaq-staging-api
           image: ${{ steps.push.outputs.image }}
 
       - name: Deploy to ECS
@@ -202,7 +203,7 @@ jobs:
         uses: aws-actions/amazon-ecs-render-task-definition@v1
         with:
           task-definition: task-def.json
-          container-name: ${{ secrets.ECS_CONTAINER_NAME }}
+          container-name: infaq-production-api
           image: ${{ steps.push.outputs.image }}
 
       - name: Deploy to ECS

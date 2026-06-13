@@ -21,7 +21,7 @@ terraform {
   backend "s3" {
     bucket         = "infaq-terraform-state"
     region         = "us-east-1"
-    dynamodb_table = "infaq-terraform-locks"
+    use_lockfile = true
     encrypt        = true
     # key is supplied by -backend-config (see backend-staging.hcl / backend-production.hcl)
   }
