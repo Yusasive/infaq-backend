@@ -214,7 +214,8 @@ async function main() {
     {
       slug: 'urgent-rescue-relief-sheikh-tajudeen',
       title: 'Urgent Appeal for Rescue and Relief',
-      tagline: 'Emergency campaign for the victims of the tragic kidnapping at Darulkitab Islamic Training Centre.',
+      tagline:
+        'Emergency campaign for the victims of the tragic kidnapping at Darulkitab Islamic Training Centre.',
       causeType: CauseType.EMERGENCY,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.ORGANISATION,
@@ -235,7 +236,8 @@ async function main() {
     {
       slug: '1000-quran-donation-rally',
       title: "1000 Qur'an Donation Rally",
-      tagline: "Join our mission to distribute 1000 copies of the Qur'an to orphanages, correctional centers, and underserved communities in Kano and Zaria.",
+      tagline:
+        "Join our mission to distribute 1000 copies of the Qur'an to orphanages, correctional centers, and underserved communities in Kano and Zaria.",
       causeType: CauseType.EDUCATION,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.CHARITY,
@@ -252,15 +254,16 @@ async function main() {
         accountName: "Zayd Qur'an and Charitable Foundation",
       },
       milestones: [
-        { label: '250 Qur\'ans', targetNaira: 625_000 },
-        { label: '500 Qur\'ans', targetNaira: 1_250_000 },
-        { label: '1000 Qur\'ans', targetNaira: 2_500_000 },
+        { label: "250 Qur'ans", targetNaira: 625_000 },
+        { label: "500 Qur'ans", targetNaira: 1_250_000 },
+        { label: "1000 Qur'ans", targetNaira: 2_500_000 },
       ],
     },
     {
       slug: 'help-mrs-fatimoh-hear-again',
       title: 'Urgent Medical Appeal: Help Mrs. Fatimoh Badmus Hear Again',
-      tagline: 'Mrs. Fatimoh Badmus has lost her hearing due to Bilateral Severe Sensorineural Hearing Loss. Help her regain her hearing and livelihood.',
+      tagline:
+        'Mrs. Fatimoh Badmus has lost her hearing due to Bilateral Severe Sensorineural Hearing Loss. Help her regain her hearing and livelihood.',
       causeType: CauseType.HEALTH,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -278,7 +281,8 @@ async function main() {
     {
       slug: 'support-visually-impaired-student-dahiru',
       title: "Support a Visually Impaired Student's Dream",
-      tagline: 'Help Dahiru Abdul Hamid Idris, a visually impaired MSc student, complete his research project on Peace Education in Kano State.',
+      tagline:
+        'Help Dahiru Abdul Hamid Idris, a visually impaired MSc student, complete his research project on Peace Education in Kano State.',
       causeType: CauseType.EDUCATION,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -292,7 +296,8 @@ async function main() {
     {
       slug: 'emergency-maternal-health-khadija',
       title: 'Emergency Maternal Health: Support for Sister Khadija',
-      tagline: 'Emergency support for Sister Khadija, a revert to Islam, preparing for a critical C-Section. Campaign successfully completed.',
+      tagline:
+        'Emergency support for Sister Khadija, a revert to Islam, preparing for a critical C-Section. Campaign successfully completed.',
       causeType: CauseType.HEALTH,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -307,7 +312,8 @@ async function main() {
     {
       slug: 'medical-bills-pain-paralysis',
       title: 'Medical Bills Campaign for Pain and Paralysis',
-      tagline: 'Emergency fund to cover the medical bills of Grandma Mrs. Oladele, who is suffering from pain and paralysis, providing holistic treatment and care.',
+      tagline:
+        'Emergency fund to cover the medical bills of Grandma Mrs. Oladele, who is suffering from pain and paralysis, providing holistic treatment and care.',
       causeType: CauseType.HEALTH,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -322,7 +328,8 @@ async function main() {
     {
       slug: 'ramadan-welfare-support',
       title: 'Ramadan Welfare Support',
-      tagline: 'Emergency welfare intervention providing essential food and stability for Abdulrahim\'s family and his elderly mother during Ramadan.',
+      tagline:
+        "Emergency welfare intervention providing essential food and stability for Abdulrahim's family and his elderly mother during Ramadan.",
       causeType: CauseType.HUMANITARIAN,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -337,7 +344,8 @@ async function main() {
     {
       slug: 'orphan-student-debt-relief',
       title: 'Orphan Student Debt Relief',
-      tagline: 'Life-saving emergency support that cleared the severe debt of Zainab, an orphaned student, ensuring she could safely continue her education.',
+      tagline:
+        'Life-saving emergency support that cleared the severe debt of Zainab, an orphaned student, ensuring she could safely continue her education.',
       causeType: CauseType.ORPHAN,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -352,7 +360,8 @@ async function main() {
     {
       slug: 'maternal-health-family-welfare',
       title: 'Maternal Health & Family Welfare',
-      tagline: 'Emergency intervention covering childbirth medical expenses, household welfare, and work equipment repair for Yusuf\'s family.',
+      tagline:
+        "Emergency intervention covering childbirth medical expenses, household welfare, and work equipment repair for Yusuf's family.",
       causeType: CauseType.HEALTH,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -367,7 +376,8 @@ async function main() {
     {
       slug: 'school-fees-support-campaign',
       title: 'School Fees Support Campaign',
-      tagline: 'Assisted indigent Muslim university students, including full tuition for an orphan, preventing them from losing their education.',
+      tagline:
+        'Assisted indigent Muslim university students, including full tuition for an orphan, preventing them from losing their education.',
       causeType: CauseType.EDUCATION,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -386,7 +396,8 @@ async function main() {
   let donationIndex = 0;
 
   for (const seed of campaignSeeds) {
-    const reviewedAt = seed.completedAt ?? (seed.status === CampaignStatus.LIVE ? new Date() : undefined);
+    const reviewedAt =
+      seed.completedAt ?? (seed.status === CampaignStatus.LIVE ? new Date() : undefined);
 
     const campaign = await prisma.campaign.upsert({
       where: { slug: seed.slug },
@@ -527,8 +538,10 @@ async function main() {
     create: {
       slug: 'help-rebuild-masjid-al-noor',
       title: 'Help Rebuild Masjid Al-Noor',
-      tagline: 'Support the reconstruction of our community masjid after the fire destroyed a large portion of the prayer hall.',
-      story: '<p>Assalamu Alaikum dear brothers and sisters. Masjid Al-Noor has been the heart of our community for over 30 years. Last month, a devastating fire destroyed a large portion of the prayer hall. We are seeking your generous donations to rebuild this sacred space where our children learn the Quran and our community gathers for Salah.</p><p>Your contribution, no matter how small, will be a sadaqah jariyah that benefits generations to come, insha Allah. Every kobo raised goes directly to construction costs.</p>',
+      tagline:
+        'Support the reconstruction of our community masjid after the fire destroyed a large portion of the prayer hall.',
+      story:
+        '<p>Assalamu Alaikum dear brothers and sisters. Masjid Al-Noor has been the heart of our community for over 30 years. Last month, a devastating fire destroyed a large portion of the prayer hall. We are seeking your generous donations to rebuild this sacred space where our children learn the Quran and our community gathers for Salah.</p><p>Your contribution, no matter how small, will be a sadaqah jariyah that benefits generations to come, insha Allah. Every kobo raised goes directly to construction costs.</p>',
       causeType: CauseType.MASJID,
       givingType: GivingType.SADAQAH,
       isZakatEligible: false,

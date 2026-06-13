@@ -56,6 +56,10 @@ export class DonationsService {
       throw new BadRequestException('Campaign is not currently accepting donations');
     }
 
+    if (dto.isRecurring && !donorId) {
+      throw new BadRequestException('You must be signed in to set up a recurring donation');
+    }
+
     if (!Number.isInteger(dto.amountKobo) || dto.amountKobo <= 0) {
       throw new BadRequestException('amountKobo must be a positive integer');
     }
@@ -193,7 +197,7 @@ export class DonationsService {
         to: email,
         payload: {
           donorName: donation.donorName ?? 'Generous Donor',
-          amountFormatted: formatKoboToNaira(donation.netAmountKobo),
+          amountFormatted: formatKoboToNaira(donation.amountKobo),
           campaignTitle: campaign?.title ?? '',
           reference: donation.gatewayReference,
           receiptUrl: `${this.config.get('APP_URL')}/donations/receipt/${donation.id}`,
@@ -241,7 +245,7 @@ export class DonationsService {
       this.prisma.donation.count({ where }),
       this.prisma.donation.aggregate({
         where,
-        _sum: { netAmountKobo: true },
+        _sum: { amountKobo: true },
       }),
       this.prisma.donation.findMany({
         where,
@@ -250,7 +254,7 @@ export class DonationsService {
       }),
     ]);
 
-    const totalRaisedKobo = aggregate._sum.netAmountKobo ?? 0n;
+    const totalRaisedKobo = aggregate._sum.amountKobo ?? 0n;
     const goalAmountKobo = campaign.goalAmountKobo ?? 0n;
 
     const summary = {
@@ -306,7 +310,7 @@ export class DonationsService {
       // Total amount donated (successful donations only)
       this.prisma.donation.aggregate({
         where: { donorId, status: DonationStatus.SUCCESSFUL },
-        _sum: { netAmountKobo: true },
+        _sum: { amountKobo: true },
       }),
       // Number of unique campaigns supported
       this.prisma.donation.findMany({
@@ -321,7 +325,7 @@ export class DonationsService {
     ]);
 
     return {
-      totalDonatedKobo: totalDonated._sum.netAmountKobo?.toString() ?? '0',
+      totalDonatedKobo: totalDonated._sum.amountKobo?.toString() ?? '0',
       campaignsSupported: campaignsSupported.length,
       activePlans,
     };

@@ -88,7 +88,7 @@ export class CampaignsService {
     const campaign = await this.prisma.campaign.findFirst({
       where: { slug, deletedAt: null },
       include: {
-        milestones: true,
+        milestones: { orderBy: { targetKobo: 'asc' } },
         updates: { orderBy: { createdAt: 'desc' }, take: 5 },
         documents: true,
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
@@ -99,7 +99,7 @@ export class CampaignsService {
 
     const totalRaised = await this.prisma.donation.aggregate({
       where: { campaignId: campaign.id, status: 'SUCCESSFUL' },
-      _sum: { netAmountKobo: true },
+      _sum: { amountKobo: true },
     });
 
     const daysLeft = campaign.endDate
@@ -109,12 +109,12 @@ export class CampaignsService {
     const result = {
       ...campaign,
       stats: {
-        totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+        totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
         donorCount: campaign._count.donations,
         daysLeft,
         percentFunded:
           campaign.goalAmountKobo > 0n
-            ? Number(((totalRaised._sum.netAmountKobo ?? 0n) * 100n) / campaign.goalAmountKobo)
+            ? Number(((totalRaised._sum.amountKobo ?? 0n) * 100n) / campaign.goalAmountKobo)
             : 0,
       },
     };

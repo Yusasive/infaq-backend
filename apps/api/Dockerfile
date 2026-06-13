@@ -15,6 +15,7 @@ RUN pnpm install --frozen-lockfile
 # ── Build then prune to production deps ──────────────────────────────────────
 FROM deps AS builder
 COPY . .
+RUN pnpm --filter @infaq/types build
 RUN pnpm --filter @infaq/api prisma:generate
 RUN pnpm build
 RUN pnpm prune --prod
@@ -23,6 +24,7 @@ RUN pnpm prune --prod
 FROM base AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+ENV PATH="/app/apps/api/node_modules/.bin:/app/node_modules/.bin:$PATH"
 
 COPY package.json pnpm-workspace.yaml ./
 COPY apps/api/package.json           ./apps/api/

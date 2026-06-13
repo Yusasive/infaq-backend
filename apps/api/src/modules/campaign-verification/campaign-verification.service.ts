@@ -71,6 +71,10 @@ export class CampaignVerificationService {
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
+    if (targetStatus === CampaignStatus.UNDER_REVIEW) {
+      await this.checkConcurrentReview(campaign, actorId);
+    }
+
     const transitionKey: TransitionKey = `${campaign.status}->${targetStatus}`;
     if (!PERMITTED_TRANSITIONS.has(transitionKey)) {
       throw new BadRequestException(`Invalid transition: ${campaign.status} → ${targetStatus}`);
@@ -78,10 +82,6 @@ export class CampaignVerificationService {
 
     if (targetStatus === CampaignStatus.REJECTED && !options.rejectionReason) {
       throw new BadRequestException('rejectionReason is required for rejection');
-    }
-
-    if (targetStatus === CampaignStatus.UNDER_REVIEW) {
-      await this.checkConcurrentReview(campaign, actorId);
     }
 
     // Provision Paystack subaccount the first time a campaign goes LIVE.
