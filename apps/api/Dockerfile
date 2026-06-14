@@ -38,6 +38,7 @@ RUN npm install -g prisma@5
 
 COPY --from=builder /app/apps/api/dist       ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma     ./apps/api/prisma
+COPY --from=builder /app/apps/api/infaq.jpg  ./apps/api/infaq.jpg
 COPY --from=builder /app/packages/types/dist ./packages/types/dist
 # Copy generated Prisma client (standard location)
 COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma

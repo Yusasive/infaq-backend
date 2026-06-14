@@ -23,7 +23,9 @@ resource "aws_secretsmanager_secret_version" "infra" {
 # Terraform creates the secret container. Fill the actual values via the
 # AWS Console or CLI after `terraform apply`.
 #
-# Email is sent via AWS SES using the ECS task IAM role — no SMTP credentials needed.
+# Email is sent via Zoho SMTP — SMTP_USER and SMTP_PASS must be set below.
+# SMTP_USER = your Zoho sender address (must match EMAIL_FROM in ecs.tf)
+# SMTP_PASS = Zoho app-specific password (Zoho Mail → Settings → Security → App Passwords)
 #
 # Staging:
 #   aws secretsmanager put-secret-value \
@@ -37,6 +39,8 @@ resource "aws_secretsmanager_secret_version" "infra" {
 #       "PAYSTACK_PUBLIC_KEY":     "pk_test_...",
 #       "PAYSTACK_WEBHOOK_SECRET": "...",
 #       "CLOUDINARY_URL":          "cloudinary://...",
+#       "SMTP_USER":               "support@infaq.ng",
+#       "SMTP_PASS":               "your_zoho_app_password",
 #       "SENTRY_DSN":              "https://...@sentry.io/...",
 #       "APP_URL":                 "https://staging.infaq.ng",
 #       "API_URL":                 "https://api.staging.infaq.ng"
@@ -54,6 +58,8 @@ resource "aws_secretsmanager_secret_version" "infra" {
 #       "PAYSTACK_PUBLIC_KEY":     "pk_live_...",
 #       "PAYSTACK_WEBHOOK_SECRET": "...",
 #       "CLOUDINARY_URL":          "cloudinary://...",
+#       "SMTP_USER":               "support@infaq.ng",
+#       "SMTP_PASS":               "your_zoho_app_password",
 #       "SENTRY_DSN":              "https://...@sentry.io/...",
 #       "APP_URL":                 "https://infaq.ng",
 #       "API_URL":                 "https://api.infaq.ng"

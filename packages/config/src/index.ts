@@ -28,12 +28,14 @@ const EnvSchema = z.object({
   CLOUDINARY_URL: z.string(),
   CLOUDINARY_PRIVATE_FOLDER: z.string().default('campaigns/documents/private'),
 
-  // Email (SMTP)
-  SMTP_HOST: z.string(),
-  SMTP_PORT: z.string().transform(Number).default('587'),
-  SMTP_USER: z.string(),
-  SMTP_PASS: z.string(),
+  // Email
+  EMAIL_DRIVER: z.enum(['smtp', 'zoho', 'ses']).default('ses'),
   EMAIL_FROM: z.string().email().default('noreply@infaq.ng'),
+  // Required when EMAIL_DRIVER=smtp or EMAIL_DRIVER=zoho
+  SMTP_HOST: z.string().optional(),
+  SMTP_PORT: z.string().transform(Number).default('465'),
+  SMTP_USER: z.string().optional(),
+  SMTP_PASS: z.string().optional(),
 
   // App
   APP_URL: z.string().url().default('https://infaq.ng'),
