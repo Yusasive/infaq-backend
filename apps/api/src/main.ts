@@ -23,6 +23,8 @@ async function bootstrap() {
   const port = configService.get<number>('PORT', 3001);
   const appUrl = configService.get<string>('APP_URL', 'http://localhost:3000');
 
+  const enableSwagger = configService.get('ENABLE_SWAGGER') === 'true';
+
   // ── Security ──────────────────────────────────────────────────────────────
   app.use(
     helmet({
@@ -30,7 +32,8 @@ async function bootstrap() {
         directives: {
           defaultSrc: ["'self'"],
           imgSrc: ["'self'", 'data:', 'https://res.cloudinary.com'],
-          scriptSrc: ["'self'"],
+          // Swagger UI requires unsafe-inline for its scripts and styles
+          scriptSrc: enableSwagger ? ["'self'", "'unsafe-inline'"] : ["'self'"],
           styleSrc: ["'self'", "'unsafe-inline'"],
         },
       },
@@ -98,7 +101,7 @@ async function bootstrap() {
   app.useGlobalInterceptors(new LoggingInterceptor(), new ResponseTransformInterceptor());
 
   // ── Swagger (development only) ────────────────────────────────────────────
-  if (nodeEnv === 'development' || configService.get('ENABLE_SWAGGER') === 'true') {
+  if (nodeEnv === 'development' || enableSwagger) {
     const config = new DocumentBuilder()
       .setTitle('infaq.ng API')
       .setDescription('Shariah-Compliant Donation Crowdfunding Platform API')

@@ -17,6 +17,7 @@ import {
   ApiTags,
   ApiOperation,
   ApiBearerAuth,
+  ApiBody,
   ApiCookieAuth,
   ApiOkResponse,
   ApiCreatedResponse,
@@ -189,6 +190,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Throttle({ auth: { limit: 3, ttl: 60000 } })
   @ApiOperation({ summary: 'Resend email verification link' })
+  @ApiBody({ schema: { example: { email: 'user@example.com' } } })
   @ApiOkResponse({ schema: { example: { success: true, message: 'Verification email sent.' } } })
   resendVerification(@Body('email') email: string) {
     if (!email) {
