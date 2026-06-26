@@ -18,6 +18,10 @@ COPY . .
 RUN pnpm --filter @infaq/types build
 RUN pnpm --filter @infaq/api prisma:generate
 RUN pnpm build
+# Compile seed script to plain JS so it can run in the production image without ts-node
+WORKDIR /app/apps/api
+RUN npx tsc --project tsconfig.seed.json --outDir ./dist/prisma --rootDir ./prisma
+WORKDIR /app
 
 # ── Production image ──────────────────────────────────────────────────────────
 FROM base AS runner

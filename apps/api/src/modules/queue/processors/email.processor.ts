@@ -681,6 +681,25 @@ export class EmailProcessor extends WorkerHost {
           }),
         };
 
+      // ── Admin Invite ──────────────────────────────────────────────────────────
+
+      case EmailJobType.ADMIN_INVITE:
+        return {
+          subject: `You've been invited to join infaq.ng as ${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}`,
+          html: this.buildEmail({
+            heading: "You've been invited to infaq.ng Admin",
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}</strong>.`,
+              `To activate your account, click the button below to set your password. This invitation link expires in <strong>${p.expiresInHours ?? 72} hours</strong>.`,
+            ],
+            infoRows: [{ label: 'Your email', value: p.email }],
+            cta: { label: 'Set My Password', url: p.setupUrl, color: '#B45309' },
+            note: `If you did not expect this invitation, you can safely ignore this email. The link will expire automatically.`,
+            isAdmin: true,
+          }),
+        };
+
       default:
         return {
           subject: 'Notification from infaq.ng',

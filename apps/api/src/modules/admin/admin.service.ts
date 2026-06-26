@@ -3,9 +3,12 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   ForbiddenException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { CampaignStatus } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
@@ -13,7 +16,9 @@ import { AuthService } from '../auth/auth.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { sanitizeHtml } from '../../common/utils/sanitize.util';
+import { generateSecureToken } from '../../common/utils/crypto.util';
 import { EmailJobType, UserRole } from '@infaq/types';
+import { InviteAdminDto } from './dto/invite-admin.dto';
 
 @Injectable()
 export class AdminService {
@@ -25,6 +30,7 @@ export class AdminService {
     private readonly verificationService: CampaignVerificationService,
     private readonly authService: AuthService,
     private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
   ) {}
 
   // ── Dashboard Stats ────────────────────────────────────────────────────────
@@ -330,5 +336,59 @@ export class AdminService {
     ]);
 
     return buildPaginatedResponse(campaigns, total, page, limit);
+  }
+
+  // ── SUPER_ADMIN: invite a new admin user ──────────────────────────────────
+
+  async inviteAdmin(dto: InviteAdminDto, actorRole: string) {
+    if (actorRole !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can invite new admin users');
+    }
+
+    const existing = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    if (existing) throw new ConflictException('A user with this email already exists');
+
+    // Use a random unusable hash — the invited admin sets their real password via the invite link
+    const placeholderHash = await bcrypt.hash(generateSecureToken(32), 12);
+
+    const user = await this.prisma.user.create({
+      data: {
+        email: dto.email,
+        firstName: dto.firstName,
+        lastName: dto.lastName,
+        passwordHash: placeholderHash,
+        role: dto.role ?? UserRole.ADMIN,
+        emailVerified: new Date(),
+        mfaEnabled: false,
+      },
+    });
+
+    // Reuse the reset-password flow: token stored under reset: prefix, valid 72 h
+    const token = generateSecureToken();
+    await this.redis.set(`reset:${token}`, user.id, 72 * 3600);
+
+    const appUrl = this.config.get<string>('APP_URL', 'https://infaq.ng');
+    await this.notifications.enqueueEmail({
+      type: EmailJobType.ADMIN_INVITE,
+      to: user.email,
+      payload: {
+        name: user.firstName ?? user.email,
+        email: user.email,
+        role: user.role,
+        setupUrl: `${appUrl}/reset-password?token=${token}`,
+        expiresInHours: 72,
+      },
+    });
+
+    this.logger.log(`Admin invite sent to ${user.email} (role: ${user.role}) by SUPER_ADMIN`);
+
+    return {
+      id: user.id,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      role: user.role,
+      createdAt: user.createdAt,
+    };
   }
 }
