@@ -7,7 +7,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse } from '@nestjs/swagger';
-import { IsEnum, IsOptional, IsString } from 'class-validator';
+import { IsIn, IsOptional, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 import { CloudinaryService } from '../../common/services/cloudinary.service';
@@ -18,7 +18,7 @@ import { JwtPayload, UserRole } from '@infaq/types';
 
 class SignedUrlRequestDto {
   @ApiProperty({ enum: ['cover', 'update', 'document'] })
-  @IsEnum(['cover', 'update', 'document'])
+  @IsIn(['cover', 'update', 'document'])
   type: 'cover' | 'update' | 'document';
 
   @ApiProperty({ required: false })
