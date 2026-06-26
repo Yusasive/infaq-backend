@@ -161,6 +161,51 @@ jobs:
           cluster: ${{ secrets.ECS_CLUSTER }}
           wait-for-service-stability: true
 
+      - name: Seed database (one-off ECS task)
+        run: |
+          NET_CONFIG=$(aws ecs describe-services \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --services ${{ secrets.ECS_SERVICE }} \
+            --query "services[0].networkConfiguration" \
+            --output json)
+
+          TASK_DEF_ARN=$(aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query "taskDefinition.taskDefinitionArn" \
+            --output text)
+
+          CONTAINER_NAME=$(aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query "taskDefinition.containerDefinitions[0].name" \
+            --output text)
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --task-definition "$TASK_DEF_ARN" \
+            --launch-type FARGATE \
+            --network-configuration "$NET_CONFIG" \
+            --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER_NAME\",\"command\":[\"node\",\"dist/prisma/seed.js\"]}]}" \
+            --query "tasks[0].taskArn" \
+            --output text)
+
+          echo "Seed task ARN: $TASK_ARN"
+
+          aws ecs wait tasks-stopped \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --tasks "$TASK_ARN"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --tasks "$TASK_ARN" \
+            --query "tasks[0].containers[0].exitCode" \
+            --output text)
+
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Seed task failed with exit code $EXIT_CODE"
+            exit 1
+          fi
+          echo "Database seeded successfully"
+
   deploy-production:
     name: Deploy to Production (ECS)
     runs-on: ubuntu-latest

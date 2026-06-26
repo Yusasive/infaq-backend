@@ -31,6 +31,7 @@ import {
   AdminCreateCampaignDto,
   RejectUpdateDto,
 } from './dto/admin-campaign.dto';
+import { InviteAdminDto } from './dto/invite-admin.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -303,6 +304,31 @@ export class AdminController {
     @Body() dto: RejectUpdateDto,
   ) {
     return this.adminService.rejectUpdate(updateId, user.sub, dto.reason);
+  }
+
+  // ── SUPER_ADMIN: user management ──────────────────────────────────────────
+
+  @Post('users/invite')
+  @HttpCode(HttpStatus.CREATED)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Invite a new admin user by email (SUPER_ADMIN only)' })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          email: 'newadmin@infaq.ng',
+          firstName: 'Fatima',
+          lastName: 'Al-Zahraa',
+          role: 'ADMIN',
+          createdAt: '2026-06-26T10:00:00.000Z',
+        },
+      },
+    },
+  })
+  inviteAdmin(@CurrentUser() user: JwtPayload, @Body() dto: InviteAdminDto) {
+    return this.adminService.inviteAdmin(dto, user.role);
   }
 
   // ── SUPER_ADMIN: session invalidation + MFA reset ─────────────────────────

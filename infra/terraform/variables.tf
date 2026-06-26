@@ -74,3 +74,9 @@ variable "vpc_cidr" {
   type        = string
   default     = "10.0.0.0/16"
 }
+
+variable "acm_certificate_arn" {
+  description = "ARN of the ACM certificate to attach to the HTTPS ALB listener"
+  type        = string
+  default     = ""
+}

@@ -111,6 +111,7 @@ export enum EmailJobType {
   KYC_APPROVED = 'KYC_APPROVED',
   KYC_DECLINED = 'KYC_DECLINED',
   KYC_PERMANENTLY_REJECTED = 'KYC_PERMANENTLY_REJECTED',
+  ADMIN_INVITE = 'ADMIN_INVITE',
 }
 
 // ─── Shared Interfaces ─────────────────────────────────────────────────────────

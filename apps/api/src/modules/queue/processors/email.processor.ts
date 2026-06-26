@@ -1,6 +1,8 @@
 import { Processor, WorkerHost, OnWorkerEvent, InjectQueue } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
 import { Job, Queue } from 'bullmq';
+import * as fs from 'fs';
+import * as path from 'path';
 import * as nodemailer from 'nodemailer';
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { ConfigService } from '@nestjs/config';
@@ -15,6 +17,7 @@ export class EmailProcessor extends WorkerHost {
   private readonly logger = new Logger(EmailProcessor.name);
   private readonly transporter: nodemailer.Transporter;
   private readonly from: string;
+  private readonly logoBuffer: Buffer | null;
 
   constructor(
     private readonly config: ConfigService,
@@ -36,6 +39,23 @@ export class EmailProcessor extends WorkerHost {
           pass: this.config.getOrThrow<string>('SMTP_PASS'),
         },
       });
+    } else if (driver === 'zoho') {
+      // Zoho Mail SMTP — 587 STARTTLS (recommended) or 465 SSL
+      const zohoPort = this.config.get<number>('SMTP_PORT', 587);
+      this.transporter = nodemailer.createTransport({
+        host: 'smtp.zoho.com',
+        port: zohoPort,
+        secure: zohoPort === 465,
+        requireTLS: zohoPort === 587,
+        auth: {
+          user: this.config.getOrThrow<string>('SMTP_USER'),
+          pass: this.config.getOrThrow<string>('SMTP_PASS'),
+        },
+        tls: { minVersion: 'TLSv1.2' },
+        connectionTimeout: 10_000,
+        greetingTimeout: 10_000,
+        socketTimeout: 30_000,
+      });
     } else {
       // Production / staging: AWS SES via ECS task IAM role — no credentials needed
       const ses = new SESClient({
@@ -44,6 +64,15 @@ export class EmailProcessor extends WorkerHost {
       this.transporter = nodemailer.createTransport({
         SES: { ses, aws: { SendRawEmailCommand } },
       });
+    }
+
+    // process.cwd() = apps/api/ in both dev (nest start) and the container (WORKDIR /app/apps/api)
+    const logoPath = path.join(process.cwd(), 'infaq.jpg');
+    try {
+      this.logoBuffer = fs.readFileSync(logoPath);
+    } catch {
+      this.logger.warn(`Logo not found at ${logoPath} — emails will render without image`);
+      this.logoBuffer = null;
     }
   }
 
@@ -54,7 +83,15 @@ export class EmailProcessor extends WorkerHost {
 
     try {
       const { subject, html } = this.renderTemplate(type, payload);
-      await this.transporter.sendMail({ from: this.from, to, subject, html });
+      await this.transporter.sendMail({
+        from: this.from,
+        to,
+        subject,
+        html,
+        attachments: this.logoBuffer
+          ? [{ filename: 'infaq.jpg', content: this.logoBuffer, cid: 'infaq-logo' }]
+          : [],
+      });
       this.logger.log(`Email sent: ${type} → ${to}`);
     } catch (err) {
       this.logger.error(`Failed to send email ${type} → ${to}:`, (err as Error).message);
@@ -77,7 +114,6 @@ export class EmailProcessor extends WorkerHost {
 
     const primaryGreen = '#2D6A4F';
     const darkGreen = '#1B4332';
-    const mintGreen = '#95D5B2';
     const lightGreenBg = '#F0FDF4';
     const lightGreenBorder = '#D1FAE5';
 
@@ -88,7 +124,6 @@ export class EmailProcessor extends WorkerHost {
 
     const headerBgStart = isAdmin ? darkAmber : darkGreen;
     const headerBgEnd = isAdmin ? primaryAmber : primaryGreen;
-    const accentColor = isAdmin ? '#FCD34D' : mintGreen;
     const ctaColor = cta?.color ?? (isAdmin ? primaryAmber : primaryGreen);
     const topBorderColor = isAdmin ? primaryAmber : primaryGreen;
     const infoBg = isAdmin ? lightAmberBg : lightGreenBg;
@@ -189,11 +224,10 @@ export class EmailProcessor extends WorkerHost {
             <td style="background:linear-gradient(135deg, ${headerBgStart} 0%, ${headerBgEnd} 100%); padding:36px 48px 30px; text-align:center; border-radius:20px 20px 0 0;">
               ${adminBadgeHtml}
               <a href="https://infaq.ng" style="text-decoration:none; display:inline-block;">
-                <span style="font-size:32px; font-weight:800; color:#FFFFFF; letter-spacing:-1px;">
-                  infaq<span style="color:${accentColor};">.ng</span>
-                </span>
+                <img src="cid:infaq-logo" alt="infaq.ng" width="160"
+                     style="display:block; width:160px; height:auto; border:0; margin:0 auto;" />
               </a>
-              <p style="margin:8px 0 0; font-size:11px; color:rgba(255,255,255,0.6); letter-spacing:1px; text-transform:uppercase; font-weight:500;">
+              <p style="margin:10px 0 0; font-size:11px; color:rgba(255,255,255,0.6); letter-spacing:1px; text-transform:uppercase; font-weight:500;">
                 Shariah-Compliant Giving
               </p>
             </td>
@@ -233,7 +267,7 @@ export class EmailProcessor extends WorkerHost {
           <tr>
             <td style="background:#FFFFFF; padding:20px 48px 32px; border-radius:0 0 20px 20px; text-align:center;">
               <p style="margin:0 0 6px; font-size:12px; color:#9CA3AF;">
-                &copy; 2025 <strong style="color:#6B7280;">infaq.ng</strong> &middot; Shariah-Compliant Giving Platform
+                &copy; ${new Date().getFullYear()} <strong style="color:#6B7280;">infaq.ng</strong> &middot; Shariah-Compliant Giving Platform
               </p>
               <p style="margin:0; font-size:11px; color:#D1D5DB; line-height:1.7;">
                 This email was sent to you as a registered user of infaq.ng.<br>
@@ -644,6 +678,25 @@ export class EmailProcessor extends WorkerHost {
             ],
             infoRows: [{ label: 'Final reason', value: p.reason }],
             note: `Contact support at support@infaq.ng if you need further assistance.`,
+          }),
+        };
+
+      // ── Admin Invite ──────────────────────────────────────────────────────────
+
+      case EmailJobType.ADMIN_INVITE:
+        return {
+          subject: `You've been invited to join infaq.ng as ${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}`,
+          html: this.buildEmail({
+            heading: "You've been invited to infaq.ng Admin",
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}</strong>.`,
+              `To activate your account, click the button below to set your password. This invitation link expires in <strong>${p.expiresInHours ?? 72} hours</strong>.`,
+            ],
+            infoRows: [{ label: 'Your email', value: p.email }],
+            cta: { label: 'Set My Password', url: p.setupUrl, color: '#B45309' },
+            note: `If you did not expect this invitation, you can safely ignore this email. The link will expire automatically.`,
+            isAdmin: true,
           }),
         };
 

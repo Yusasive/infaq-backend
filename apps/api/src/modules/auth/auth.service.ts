@@ -342,21 +342,40 @@ export class AuthService {
   async setupMfa(userId: string): Promise<{ qrCode: string; secret: string }> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
 
-    const secret = new OTPAuth.Secret();
+    if (user.mfaEnabled) {
+      throw new ConflictException(
+        'MFA is already active on this account. Use the SUPER_ADMIN reset endpoint to start over.',
+      );
+    }
+
+    const encryptionKey = this.config.getOrThrow('ENCRYPTION_KEY');
+
+    // If a secret was already stored (a previous call to setupMfa that was never confirmed),
+    // re-derive the QR code from the existing secret instead of generating a new one.
+    // This makes the endpoint idempotent and prevents the common mistake of scanning the
+    // first QR code then calling setup again (which would silently overwrite the secret).
+    let secretBase32: string;
+    if (user.mfaSecret) {
+      const { plaintext } = migrateEncryption(user.mfaSecret, encryptionKey);
+      secretBase32 = plaintext;
+    } else {
+      const newSecret = new OTPAuth.Secret();
+      secretBase32 = newSecret.base32;
+      const encryptedSecret = encrypt(secretBase32, encryptionKey);
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { mfaSecret: encryptedSecret },
+      });
+    }
+
     const totp = new OTPAuth.TOTP({
       issuer: 'infaq.ng',
       label: user.email,
-      secret,
-    });
-
-    const encryptedSecret = encrypt(secret.base32, this.config.getOrThrow('ENCRYPTION_KEY'));
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { mfaSecret: encryptedSecret },
+      secret: OTPAuth.Secret.fromBase32(secretBase32),
     });
 
     const qrCode = await QRCode.toDataURL(totp.toString());
-    return { qrCode, secret: secret.base32 };
+    return { qrCode, secret: secretBase32 };
   }
 
   async confirmMfa(userId: string, totpCode: string): Promise<void> {
@@ -375,7 +394,7 @@ export class AuthService {
       });
     }
     const totp = new OTPAuth.TOTP({ secret: OTPAuth.Secret.fromBase32(decryptedSecret) });
-    const delta = totp.validate({ token: totpCode, window: 1 });
+    const delta = totp.validate({ token: totpCode, window: 2 });
 
     if (delta === null)
       throw new BadRequestException('Invalid TOTP code. Please scan the QR code again.');
