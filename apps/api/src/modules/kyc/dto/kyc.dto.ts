@@ -1,5 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsArray, IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
+import {
+  ArrayMinSize,
+  IsArray,
+  IsEnum,
+  IsOptional,
+  IsString,
+  IsUrl,
+  Matches,
+  MinLength,
+} from 'class-validator';
 
 export enum KycTierTargetDto {
   BASIC = 'BASIC',
@@ -13,20 +22,23 @@ export class SubmitKycDto {
 
   @ApiProperty({
     type: [String],
-    description: 'Cloudinary URLs of uploaded identity documents',
+    description: 'Cloudinary URLs of uploaded identity documents (at least 1 required)',
   })
   @IsArray()
-  @IsString({ each: true })
+  @ArrayMinSize(1)
+  @IsUrl({}, { each: true })
   documentUrls: string[];
 
-  @ApiPropertyOptional({ description: 'National Identification Number (NIN)' })
+  @ApiPropertyOptional({ description: 'National Identification Number (NIN) — 11 digits' })
   @IsOptional()
   @IsString()
+  @Matches(/^\d{11}$/, { message: 'NIN must be exactly 11 digits' })
   nin?: string;
 
-  @ApiPropertyOptional({ description: 'Bank Verification Number (BVN)' })
+  @ApiPropertyOptional({ description: 'Bank Verification Number (BVN) — 11 digits' })
   @IsOptional()
   @IsString()
+  @Matches(/^\d{11}$/, { message: 'BVN must be exactly 11 digits' })
   bvn?: string;
 }
 

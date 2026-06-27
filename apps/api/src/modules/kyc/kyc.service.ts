@@ -56,21 +56,21 @@ export class KycService {
       throw new BadRequestException('You already have a pending KYC submission for this tier');
     }
 
-    // Check resubmission count from most recent declined submission
-    const lastDeclined = await this.prisma.kycSubmission.findFirst({
-      where: {
-        userId,
-        targetTier,
-        status: { in: [KycStatus.DECLINED, KycStatus.PERMANENTLY_REJECTED] },
-      },
-      orderBy: { createdAt: 'desc' },
+    // Dedicated check for permanent rejection — safer than relying on findFirst ordering
+    const permanentlyRejected = await this.prisma.kycSubmission.findFirst({
+      where: { userId, targetTier, status: KycStatus.PERMANENTLY_REJECTED },
     });
-
-    if (lastDeclined?.status === KycStatus.PERMANENTLY_REJECTED) {
+    if (permanentlyRejected) {
       throw new ForbiddenException(
         'Your KYC application has been permanently rejected for this tier',
       );
     }
+
+    // Derive resubmission count from most-recent declined submission
+    const lastDeclined = await this.prisma.kycSubmission.findFirst({
+      where: { userId, targetTier, status: KycStatus.DECLINED },
+      orderBy: { createdAt: 'desc' },
+    });
 
     const resubmissionCount = lastDeclined ? lastDeclined.resubmissionCount + 1 : 0;
 
@@ -185,11 +185,26 @@ export class KycService {
     if (submission.status !== KycStatus.PENDING) {
       throw new BadRequestException(`Cannot approve a submission with status ${submission.status}`);
     }
+    if (submission.userId === adminId) {
+      throw new ForbiddenException('You cannot approve your own KYC submission');
+    }
 
+    const tierOrder: Record<CampaignerTier, number> = {
+      [CampaignerTier.UNVERIFIED]: 0,
+      [CampaignerTier.BASIC]: 1,
+      [CampaignerTier.VERIFIED]: 2,
+    };
     const newTier =
       submission.targetTier === KycTierTarget.BASIC
         ? CampaignerTier.BASIC
         : CampaignerTier.VERIFIED;
+
+    // Guard against downgrading a user who was already promoted to a higher tier
+    if (tierOrder[submission.user.campaignerTier] >= tierOrder[newTier]) {
+      throw new BadRequestException(
+        `User already holds ${submission.user.campaignerTier} tier — approving this would not upgrade them`,
+      );
+    }
 
     await this.prisma.$transaction([
       this.prisma.kycSubmission.update({
@@ -227,8 +242,14 @@ export class KycService {
     if (submission.status !== KycStatus.PENDING) {
       throw new BadRequestException(`Cannot decline a submission with status ${submission.status}`);
     }
+    if (submission.userId === adminId) {
+      throw new ForbiddenException('You cannot decline your own KYC submission');
+    }
 
-    const isPermanent = submission.resubmissionCount >= MAX_KYC_RESUBMISSIONS - 1;
+    // Permanent rejection once the user has exhausted all MAX_KYC_RESUBMISSIONS resubmissions.
+    // resubmissionCount on the current submission equals how many prior resubmissions were done,
+    // so >= MAX_KYC_RESUBMISSIONS means this is the (MAX+1)-th attempt overall.
+    const isPermanent = submission.resubmissionCount >= MAX_KYC_RESUBMISSIONS;
     const newStatus = isPermanent ? KycStatus.PERMANENTLY_REJECTED : KycStatus.DECLINED;
 
     await this.prisma.kycSubmission.update({
@@ -249,9 +270,7 @@ export class KycService {
         targetTier: submission.targetTier,
         reason: dto.reason,
         canResubmit: !isPermanent,
-        resubmissionsLeft: isPermanent
-          ? 0
-          : MAX_KYC_RESUBMISSIONS - submission.resubmissionCount - 1,
+        resubmissionsLeft: isPermanent ? 0 : MAX_KYC_RESUBMISSIONS - submission.resubmissionCount,
         dashboardUrl: `${this.config.get('APP_URL')}/dashboard`,
       },
     });
