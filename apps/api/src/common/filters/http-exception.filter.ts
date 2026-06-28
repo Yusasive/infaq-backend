@@ -47,7 +47,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
       code = 'INTERNAL_ERROR';
     }
 
-    this.logger.error(`[${request.method}] ${request.url} - ${statusCode}: ${message}`);
+    if (statusCode >= 500) {
+      this.logger.error(`[${request.method}] ${request.url} - ${statusCode}: ${message}`);
+    } else {
+      this.logger.warn(`[${request.method}] ${request.url} - ${statusCode}: ${message}`);
+    }
 
     response.status(statusCode).json({
       success: false,
