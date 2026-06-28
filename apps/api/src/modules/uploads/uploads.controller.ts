@@ -17,9 +17,9 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtPayload, UserRole } from '@infaq/types';
 
 class SignedUrlRequestDto {
-  @ApiProperty({ enum: ['cover', 'update', 'document'] })
-  @IsIn(['cover', 'update', 'document'])
-  type: 'cover' | 'update' | 'document';
+  @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc'] })
+  @IsIn(['cover', 'update', 'document', 'kyc'])
+  type: 'cover' | 'update' | 'document' | 'kyc';
 
   @ApiProperty({ required: false })
   @IsOptional()
@@ -58,14 +58,16 @@ export class UploadsController {
   async getSignedUrl(@Body() dto: SignedUrlRequestDto, @CurrentUser() user: JwtPayload) {
     const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
 
-    // Documents are restricted to campaigners and admins
-    if (dto.type === 'document' && !isAdmin && !user.isCampaigner) {
+    // KYC uploads are restricted to campaigners and admins; no campaignId needed
+    if (dto.type === 'kyc') {
+      if (!isAdmin && !user.isCampaigner) {
+        throw new ForbiddenException('Insufficient permissions to upload KYC documents');
+      }
+    } else if (dto.type === 'document' && !isAdmin && !user.isCampaigner) {
+      // Campaign documents are restricted to campaigners and admins
       throw new ForbiddenException('Insufficient permissions to upload documents');
-    }
-
-    // For campaign-scoped uploads, verify the requesting user owns the campaign.
-    // Admins are exempt — they can upload to any campaign.
-    if (dto.campaignId && !isAdmin) {
+    } else if (dto.campaignId && !isAdmin) {
+      // For campaign-scoped uploads, verify the requesting user owns the campaign
       if (!user.isCampaigner) {
         throw new ForbiddenException('Only campaigners can upload campaign assets');
       }
@@ -77,7 +79,6 @@ export class UploadsController {
         throw new ForbiddenException('Campaign not found or access denied');
       }
     } else if (dto.type !== 'cover' && !dto.campaignId && !isAdmin) {
-      // Non-cover uploads without a campaignId are ambiguous — require explicit association
       throw new BadRequestException('campaignId is required for document and update uploads');
     }
 
@@ -85,12 +86,13 @@ export class UploadsController {
       cover: 'campaigns/covers',
       update: 'campaigns/updates',
       document: 'campaigns/documents/private',
+      kyc: 'kyc/documents/private',
     };
 
     return this.cloudinary.generateSignedUploadUrl(
       folderMap[dto.type],
       undefined,
-      dto.type === 'document' ? 'raw' : 'image',
+      dto.type === 'kyc' || dto.type === 'document' ? 'raw' : 'image',
     );
   }
 }
