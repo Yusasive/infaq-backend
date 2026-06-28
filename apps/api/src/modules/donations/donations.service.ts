@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DonationStatus, CampaignStatus } from '@prisma/client';
+import { DonationStatus, CampaignStatus, RecurringFreq } from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -101,6 +101,24 @@ export class DonationsService {
       throw new BadRequestException('donorEmail is required for guest donations');
     }
 
+    // For recurring donations, create a Paystack plan and stash the plan code + frequency
+    // in Redis so verify() can create the RecurringPlan after successful payment.
+    let planCode: string | undefined;
+    if (dto.isRecurring && dto.frequency && donorId) {
+      const interval = dto.frequency === RecurringFreq.WEEKLY ? 'weekly' : 'monthly';
+      const plan = await this.paystack.createPlan({
+        name: `INF-${campaign.id}-${donorId}`,
+        amount: Number(amountKobo),
+        interval,
+      });
+      planCode = plan.planCode;
+      await this.redis.setJson(
+        `plan:init:${donation.id}`,
+        { planCode, frequency: dto.frequency },
+        86400,
+      );
+    }
+
     const { accessCode, authorizationUrl } = await this.paystack.initializeTransaction({
       email: donorEmail,
       amount: Number(totalChargedKobo),
@@ -111,6 +129,7 @@ export class DonationsService {
         campaignTitle: campaign.title,
         coverFee: dto.coverFee ?? false,
       },
+      ...(planCode && { planCode }),
       // Attach campaign subaccount so Paystack tracks this transaction per campaign.
       // bearer: 'account' means Infaq absorbs Paystack's transaction fee.
       ...(campaign.subaccountCode && {
@@ -189,6 +208,50 @@ export class DonationsService {
         select: { title: true },
       }),
     ]);
+
+    // Create RecurringPlan after the first successful payment for recurring donations
+    if (donation.isRecurring && donation.donorId) {
+      const planInit = await this.redis.getJson<{ planCode: string; frequency: RecurringFreq }>(
+        `plan:init:${donation.id}`,
+      );
+      if (planInit) {
+        const customerEmail = donation.donorEmail ?? donorUser?.email;
+        if (customerEmail) {
+          const nextChargeDate = new Date();
+          if (planInit.frequency === RecurringFreq.WEEKLY) {
+            nextChargeDate.setDate(nextChargeDate.getDate() + 7);
+          } else {
+            nextChargeDate.setMonth(nextChargeDate.getMonth() + 1);
+          }
+
+          const { subscriptionCode } = await this.paystack.createSubscription({
+            customerEmail,
+            planCode: planInit.planCode,
+            startDate: nextChargeDate.toISOString(),
+          });
+
+          const recurringPlan = await this.prisma.recurringPlan.create({
+            data: {
+              donorId: donation.donorId,
+              campaignId: donation.campaignId,
+              amountKobo: donation.amountKobo,
+              currency: donation.currency,
+              frequency: planInit.frequency,
+              gatewayPlanId: subscriptionCode,
+              nextChargeDate,
+            },
+          });
+
+          // Link the first donation to its plan
+          await this.prisma.donation.update({
+            where: { id: donation.id },
+            data: { recurringPlanId: recurringPlan.id },
+          });
+
+          await this.redis.del(`plan:init:${donation.id}`);
+        }
+      }
+    }
 
     const email = donation.donorEmail ?? donorUser?.email ?? null;
     if (email) {
@@ -486,6 +549,22 @@ export class DonationsService {
   // ── Notification preferences ──────────────────────────────────────────────
 
   async getNotificationPreferences(userId: string) {
+    const existing = await this.prisma.notificationPreference.findMany({
+      where: { userId },
+      orderBy: [{ campaignId: 'asc' }, { type: 'asc' }],
+    });
+
+    if (existing.length > 0) return existing;
+
+    // Seed global defaults on first access
+    await this.prisma.notificationPreference.createMany({
+      data: [
+        { userId, campaignId: null, type: 'DONATION_RECEIPT', enabled: true },
+        { userId, campaignId: null, type: 'CAMPAIGN_UPDATE', enabled: true },
+      ],
+      skipDuplicates: true,
+    });
+
     return this.prisma.notificationPreference.findMany({
       where: { userId },
       orderBy: [{ campaignId: 'asc' }, { type: 'asc' }],
