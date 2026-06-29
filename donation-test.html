@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Donation Flow Test</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f1f5f9; color: #0f172a; }
+
+    /* Layout */
+    .shell { display: flex; min-height: 100vh; }
+    .sidebar { width: 220px; background: #1e293b; padding: 24px 0; flex-shrink: 0; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+    .sidebar h1 { color: #94a3b8; font-size: 0.7rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; padding: 0 20px 12px; }
+    .nav-item { display: block; padding: 9px 20px; color: #cbd5e1; font-size: 0.87rem; cursor: pointer; border-left: 3px solid transparent; transition: all 0.15s; }
+    .nav-item:hover { background: #334155; color: #fff; }
+    .nav-item.active { background: #334155; color: #fff; border-left-color: #6366f1; }
+    .token-status { margin: 16px 12px 0; padding: 8px 10px; border-radius: 6px; font-size: 0.72rem; }
+    .token-status.ok  { background: #14532d; color: #86efac; }
+    .token-status.bad { background: #450a0a; color: #fca5a5; }
+
+    .main { flex: 1; padding: 32px; max-width: 760px; }
+    .page { display: none; flex-direction: column; gap: 20px; }
+    .page.active { display: flex; }
+
+    /* Cards */
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    .card h2 { font-size: 1rem; font-weight: 600; }
+    .card p.hint { font-size: 0.8rem; color: #64748b; line-height: 1.5; }
+
+    /* Form */
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    label { font-size: 0.82rem; color: #475569; font-weight: 500; }
+    input, select, textarea { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.9rem; outline: none; width: 100%; }
+    input:focus, select:focus, textarea:focus { border-color: #6366f1; box-shadow: 0 0 0 3px rgba(99,102,241,0.1); }
+    .row { display: flex; gap: 10px; }
+    .row .field { flex: 1; }
+    .toggle-row { display: flex; align-items: center; gap: 10px; }
+    .toggle-row input[type=checkbox] { width: auto; }
+
+    /* Buttons */
+    button { padding: 9px 18px; border: none; border-radius: 6px; font-size: 0.88rem; font-weight: 500; cursor: pointer; transition: opacity 0.15s; }
+    button:hover { opacity: 0.85; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary   { background: #6366f1; color: #fff; }
+    .btn-green     { background: #16a34a; color: #fff; }
+    .btn-secondary { background: #e2e8f0; color: #334155; }
+    .btn-danger    { background: #ef4444; color: #fff; }
+    .btn-sm { padding: 5px 12px; font-size: 0.78rem; }
+
+    /* Status */
+    .status { font-size: 0.82rem; padding: 10px 14px; border-radius: 6px; white-space: pre-wrap; word-break: break-all; line-height: 1.6; }
+    .status.success { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+    .status.error   { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .status.info    { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+    .hidden { display: none !important; }
+
+    /* Plan list */
+    .plan-card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+    .plan-card .plan-header { display: flex; justify-content: space-between; align-items: center; }
+    .plan-card .plan-title { font-weight: 600; font-size: 0.9rem; }
+    .badge { font-size: 0.7rem; padding: 2px 9px; border-radius: 999px; font-weight: 600; }
+    .badge.ACTIVE  { background: #dcfce7; color: #166534; }
+    .badge.PAUSED  { background: #fef9c3; color: #854d0e; }
+    .badge.CANCELLED { background: #fee2e2; color: #991b1b; }
+    .plan-meta { font-size: 0.78rem; color: #64748b; }
+    .plan-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+    /* Donation history */
+    .don-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-size: 0.85rem; }
+    .don-row:last-child { border-bottom: none; }
+    .don-amount { font-weight: 600; }
+    .don-status { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; }
+    .don-status.SUCCESSFUL { background: #dcfce7; color: #166534; }
+    .don-status.PENDING    { background: #fef9c3; color: #854d0e; }
+    .don-status.FAILED     { background: #fee2e2; color: #991b1b; }
+
+    /* Paystack link */
+    .pay-link { display: inline-flex; align-items: center; gap: 6px; padding: 10px 18px; background: #0ba4db; color: #fff; border-radius: 6px; font-size: 0.9rem; font-weight: 500; text-decoration: none; }
+    .pay-link:hover { opacity: 0.85; }
+  </style>
+</head>
+<body>
+<div class="shell">
+
+  <!-- Sidebar -->
+  <nav class="sidebar">
+    <h1>Infaq Test</h1>
+    <span class="nav-item active" onclick="show('page-auth')">1. Login</span>
+    <span class="nav-item" onclick="show('page-donate')">2. Donate</span>
+    <span class="nav-item" onclick="show('page-verify')">3. Verify Payment</span>
+    <span class="nav-item" onclick="show('page-recurring')">4. Recurring Plans</span>
+    <span class="nav-item" onclick="show('page-history')">5. Donation History</span>
+    <div id="sidebar-token" class="token-status bad">Not logged in</div>
+  </nav>
+
+  <!-- Main -->
+  <main class="main">
+
+    <!-- ── 1. Auth ── -->
+    <div id="page-auth" class="page active">
+      <div class="card">
+        <h2>Login</h2>
+        <div class="row">
+          <div class="field"><label>Email</label><input id="email" type="email" placeholder="user@example.com" /></div>
+          <div class="field"><label>Password</label><input id="password" type="password" placeholder="••••••••" /></div>
+        </div>
+        <div><button class="btn-primary" onclick="login()">Login</button></div>
+        <div id="auth-status" class="hidden"></div>
+      </div>
+      <div class="card">
+        <h2>Token Actions</h2>
+        <p class="hint">The refresh token is stored as an HttpOnly cookie — the browser manages it automatically.</p>
+        <div class="row">
+          <button class="btn-secondary" onclick="refreshToken()">Rotate Refresh Token</button>
+          <button class="btn-danger" onclick="logout()">Logout</button>
+        </div>
+        <div id="token-status" class="hidden"></div>
+      </div>
+    </div>
+
+    <!-- ── 2. Donate ── -->
+    <div id="page-donate" class="page">
+      <div class="card">
+        <h2>Initiate Donation</h2>
+        <p class="hint">Login first to link the donation to your account. Guest donations are allowed but won't appear in recurring plans.</p>
+
+        <div class="field">
+          <label>Campaign</label>
+          <select id="campaign-select">
+            <option value="">-- select a campaign --</option>
+            <option value="cmqw8vrou000eo1wdtng3zpoe">1000 Qur'an Donation Rally (LIVE)</option>
+            <option value="cmqw8vrqc000po1wdnv1snkmz">Help Mrs. Fatimoh Hear Again (LIVE)</option>
+            <option value="cmqw8vrr3000vo1wdarczxzca">Support a Visually Impaired Student (LIVE)</option>
+          </select>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label>Amount (kobo) — min ₦500 = 50,000</label>
+            <input id="amount" type="number" value="100000" min="50000" max="100000000" placeholder="100000" />
+          </div>
+          <div class="field">
+            <label>Currency</label>
+            <select id="currency"><option value="NGN">NGN</option></select>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="field"><label>Donor Name (optional)</label><input id="donor-name" placeholder="Anonymous" /></div>
+          <div class="field"><label>Donor Email (optional if logged in)</label><input id="donor-email" type="email" placeholder="you@example.com" /></div>
+        </div>
+
+        <div class="field">
+          <label>Message (optional, max 200 chars)</label>
+          <textarea id="message" rows="2" maxlength="200" placeholder="May Allah accept it."></textarea>
+        </div>
+
+        <div class="row">
+          <div class="field">
+            <label>Visibility</label>
+            <select id="visibility">
+              <option value="PUBLIC_ALL">Public (name + amount)</option>
+              <option value="PUBLIC_AMOUNT_ONLY">Public (amount only)</option>
+              <option value="ANONYMOUS">Anonymous</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toggle-row">
+          <input type="checkbox" id="is-recurring" onchange="toggleRecurring()" />
+          <label for="is-recurring">Make this a recurring donation</label>
+        </div>
+
+        <div id="recurring-options" class="hidden field">
+          <label>Frequency</label>
+          <select id="frequency">
+            <option value="WEEKLY">Weekly</option>
+            <option value="MONTHLY" selected>Monthly</option>
+          </select>
+        </div>
+
+        <div class="toggle-row">
+          <input type="checkbox" id="cover-fee" />
+          <label for="cover-fee">Cover Paystack transaction fee</label>
+        </div>
+
+        <div><button class="btn-primary" onclick="initiateDonation()">Initiate Donation →</button></div>
+        <div id="donate-status" class="hidden"></div>
+      </div>
+
+      <div id="paystack-card" class="card hidden">
+        <h2>Proceed to Payment</h2>
+        <p class="hint">Click below to open the Paystack checkout. After payment, come back and go to step 3 to verify.</p>
+        <div id="paystack-link-wrap"></div>
+        <div class="field">
+          <label>Reference (auto-filled after initiation)</label>
+          <input id="payment-ref" readonly placeholder="Will be filled after initiation" />
+        </div>
+      </div>
+    </div>
+
+    <!-- ── 3. Verify ── -->
+    <div id="page-verify" class="page">
+      <div class="card">
+        <h2>Verify Payment</h2>
+        <p class="hint">After completing payment on Paystack, verify here. The reference is auto-filled from step 2, or you can paste it manually.</p>
+        <div class="field">
+          <label>Payment Reference</label>
+          <input id="verify-ref" placeholder="INF-abc123xyz456" />
+        </div>
+        <div><button class="btn-green" onclick="verifyPayment()">Verify Payment</button></div>
+        <div id="verify-status" class="hidden"></div>
+      </div>
+    </div>
+
+    <!-- ── 4. Recurring Plans ── -->
+    <div id="page-recurring" class="page">
+      <div class="card">
+        <h2>My Recurring Plans</h2>
+        <p class="hint">Plans are created after a successful recurring donation is verified via the Paystack webhook. Verify a recurring payment first, then refresh.</p>
+        <button class="btn-secondary" onclick="loadPlans()">Load / Refresh Plans</button>
+        <div id="plans-status" class="hidden"></div>
+        <div id="plans-list"></div>
+      </div>
+    </div>
+
+    <!-- ── 5. History ── -->
+    <div id="page-history" class="page">
+      <div class="card">
+        <h2>My Donation History</h2>
+        <button class="btn-secondary" onclick="loadHistory()">Load / Refresh History</button>
+        <div id="history-status" class="hidden"></div>
+        <div id="history-list"></div>
+      </div>
+    </div>
+
+  </main>
+</div>
+
+<script>
+  const BASE = 'http://localhost:3001/api/v1';
+  let accessToken = null;
+
+  // ── Helpers ───────────────────────────────────────────────────────────────
+
+  function show(pageId) {
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+    document.getElementById(pageId).classList.add('active');
+    const idx = ['page-auth','page-donate','page-verify','page-recurring','page-history'].indexOf(pageId);
+    document.querySelectorAll('.nav-item')[idx].classList.add('active');
+  }
+
+  function setStatus(id, type, text) {
+    const el = document.getElementById(id);
+    el.className = `status ${type}`;
+    el.classList.remove('hidden');
+    el.textContent = typeof text === 'string' ? text : JSON.stringify(text, null, 2);
+  }
+
+  function updateSidebarToken() {
+    const el = document.getElementById('sidebar-token');
+    if (accessToken) {
+      el.className = 'token-status ok';
+      el.textContent = 'Logged in ✓';
+    } else {
+      el.className = 'token-status bad';
+      el.textContent = 'Not logged in';
+    }
+  }
+
+  function toggleRecurring() {
+    const checked = document.getElementById('is-recurring').checked;
+    document.getElementById('recurring-options').classList.toggle('hidden', !checked);
+  }
+
+  async function api(method, path, body, auth = true) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (auth && accessToken) headers['Authorization'] = `Bearer ${accessToken}`;
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers,
+      credentials: 'include',
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json?.error?.message || json.message || JSON.stringify(json));
+    return json;
+  }
+
+  function formatKobo(k) {
+    return '₦' + (Number(k) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2 });
+  }
+
+  // ── Auth ──────────────────────────────────────────────────────────────────
+
+  async function login() {
+    const email    = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    if (!email || !password) return setStatus('auth-status', 'error', 'Email and password are required.');
+    try {
+      const json = await api('POST', '/auth/login', { email, password }, false);
+      accessToken = json.data.accessToken;
+      updateSidebarToken();
+      setStatus('auth-status', 'success',
+        `Logged in as ${json.data.user.email}\nRole: ${json.data.user.role}\nRefresh token set as HttpOnly cookie ✓`);
+    } catch (e) { setStatus('auth-status', 'error', e.message); }
+  }
+
+  async function refreshToken() {
+    try {
+      const json = await api('POST', '/auth/refresh', null, false);
+      accessToken = json.data.accessToken;
+      updateSidebarToken();
+      setStatus('token-status', 'success', 'Token rotated ✓ — new access token stored in memory.');
+    } catch (e) { setStatus('token-status', 'error', e.message); }
+  }
+
+  async function logout() {
+    if (!accessToken) return setStatus('token-status', 'error', 'Not logged in.');
+    try {
+      await api('POST', '/auth/logout');
+      accessToken = null;
+      updateSidebarToken();
+      setStatus('token-status', 'info', 'Logged out. Refresh cookie cleared.');
+    } catch (e) { setStatus('token-status', 'error', e.message); }
+  }
+
+  // ── Donate ────────────────────────────────────────────────────────────────
+
+  async function initiateDonation() {
+    const campaignId  = document.getElementById('campaign-select').value;
+    const amountKobo  = parseInt(document.getElementById('amount').value, 10);
+    const currency    = document.getElementById('currency').value;
+    const donorName   = document.getElementById('donor-name').value.trim() || undefined;
+    const donorEmail  = document.getElementById('donor-email').value.trim() || undefined;
+    const message     = document.getElementById('message').value.trim() || undefined;
+    const visibility  = document.getElementById('visibility').value;
+    const isRecurring = document.getElementById('is-recurring').checked;
+    const frequency   = isRecurring ? document.getElementById('frequency').value : undefined;
+    const coverFee    = document.getElementById('cover-fee').checked;
+
+    if (!campaignId) return setStatus('donate-status', 'error', 'Please select a campaign.');
+    if (!amountKobo || amountKobo < 50000) return setStatus('donate-status', 'error', 'Minimum amount is ₦500 (50000 kobo).');
+    if (isRecurring && !accessToken) return setStatus('donate-status', 'error', 'You must be logged in to create a recurring donation.');
+
+    const body = { campaignId, amountKobo, currency, visibility, coverFee };
+    if (donorName)   body.donorName   = donorName;
+    if (donorEmail)  body.donorEmail  = donorEmail;
+    if (message)     body.message     = message;
+    if (isRecurring) { body.isRecurring = true; body.frequency = frequency; }
+
+    try {
+      const json = await api('POST', '/donations/initiate', body, !!accessToken);
+      const { donationId, reference, authorizationUrl } = json.data;
+
+      // Fill verify page reference
+      document.getElementById('verify-ref').value  = reference;
+      document.getElementById('payment-ref').value = reference;
+
+      // Show Paystack link
+      document.getElementById('paystack-link-wrap').innerHTML =
+        `<a class="pay-link" href="${authorizationUrl}" target="_blank">Open Paystack Checkout ↗</a>`;
+      document.getElementById('paystack-card').classList.remove('hidden');
+
+      setStatus('donate-status', 'success',
+        `Donation initiated!\nID: ${donationId}\nReference: ${reference}\n${isRecurring ? 'Type: RECURRING (' + frequency + ')\n' : 'Type: One-time\n'}Amount: ${formatKobo(amountKobo)}\n\nOpen the Paystack link above to complete payment, then go to step 3.`);
+    } catch (e) { setStatus('donate-status', 'error', e.message); }
+  }
+
+  // ── Verify ────────────────────────────────────────────────────────────────
+
+  async function verifyPayment() {
+    const ref = document.getElementById('verify-ref').value.trim();
+    if (!ref) return setStatus('verify-status', 'error', 'Reference is required.');
+    try {
+      const json = await api('POST', `/donations/verify/${ref}`, null, false);
+      const d = json.data?.donation ?? json.data;
+      setStatus('verify-status', 'success',
+        `Payment verified!\nStatus: ${d.status}\nAmount: ${formatKobo(d.amountKobo)}\nNet: ${formatKobo(d.netAmountKobo)}\nCurrency: ${d.currency}\n\n${d.status === 'SUCCESSFUL' ? 'Go to step 4 to see your recurring plan (if recurring).' : ''}`);
+    } catch (e) { setStatus('verify-status', 'error', e.message); }
+  }
+
+  // ── Recurring Plans ───────────────────────────────────────────────────────
+
+  async function loadPlans() {
+    if (!accessToken) return setStatus('plans-status', 'error', 'Login first.');
+    try {
+      const json = await api('GET', '/me/recurring');
+      const plans = json.data;
+      const el = document.getElementById('plans-list');
+
+      if (!plans.length) {
+        setStatus('plans-status', 'info', 'No recurring plans found.\n\nComplete a recurring donation (steps 2–3) then reload.');
+        el.innerHTML = '';
+        return;
+      }
+
+      document.getElementById('plans-status').classList.add('hidden');
+      el.innerHTML = plans.map(p => `
+        <div class="plan-card">
+          <div class="plan-header">
+            <span class="plan-title">${p.campaign?.title ?? 'Campaign'}</span>
+            <span class="badge ${p.status}">${p.status}</span>
+          </div>
+          <div class="plan-meta">
+            ${formatKobo(p.amountKobo)} / ${p.frequency ?? ''} &nbsp;·&nbsp;
+            Next charge: ${p.nextChargeDate ? new Date(p.nextChargeDate).toLocaleDateString() : '—'} &nbsp;·&nbsp;
+            ID: <code>${p.id}</code>
+          </div>
+          <div class="plan-actions">
+            ${p.status === 'ACTIVE'    ? `<button class="btn-secondary btn-sm" onclick="managePlan('${p.id}','pause')">Pause</button>` : ''}
+            ${p.status === 'PAUSED'    ? `<button class="btn-green btn-sm"     onclick="managePlan('${p.id}','resume')">Resume</button>` : ''}
+            ${p.status !== 'CANCELLED' ? `<button class="btn-danger btn-sm"    onclick="managePlan('${p.id}','cancel')">Cancel</button>` : ''}
+          </div>
+        </div>
+      `).join('');
+    } catch (e) { setStatus('plans-status', 'error', e.message); }
+  }
+
+  async function managePlan(planId, action) {
+    try {
+      const json = await api('PATCH', `/me/recurring/${planId}`, { action });
+      await loadPlans();
+    } catch (e) { setStatus('plans-status', 'error', e.message); }
+  }
+
+  // ── History ───────────────────────────────────────────────────────────────
+
+  async function loadHistory() {
+    if (!accessToken) return setStatus('history-status', 'error', 'Login first.');
+    try {
+      const json = await api('GET', '/me/donations');
+      const items = json.data;
+      const total = json.meta?.total ?? items.length;
+      const el = document.getElementById('history-list');
+
+      if (!items.length) {
+        setStatus('history-status', 'info', 'No donations found.');
+        el.innerHTML = '';
+        return;
+      }
+
+      document.getElementById('history-status').classList.add('hidden');
+      el.innerHTML = `<p style="font-size:0.8rem;color:#64748b;margin-bottom:8px">Total: ${total}</p>` +
+        items.map(d => `
+          <div class="don-row">
+            <div>
+              <div style="font-weight:500">${d.campaign?.title ?? 'Campaign'}</div>
+              <div style="font-size:0.75rem;color:#94a3b8">${new Date(d.createdAt).toLocaleString()}</div>
+            </div>
+            <div style="text-align:right">
+              <div class="don-amount">${formatKobo(d.amountKobo)}</div>
+              <span class="don-status ${d.status}">${d.status}</span>
+            </div>
+          </div>
+        `).join('');
+    } catch (e) { setStatus('history-status', 'error', e.message); }
+  }
+</script>
+</body>
+</html>

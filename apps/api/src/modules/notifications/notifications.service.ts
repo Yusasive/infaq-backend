@@ -1,8 +1,13 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { NotificationPrefType, NotificationType, Prisma } from '@prisma/client';
 import { EmailJob, EmailJobType } from '@infaq/types';
+
 import { QUEUE_NAMES } from '../queue/queue.module';
+import { PrismaService } from '../../common/services/prisma.service';
+import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';
 
 const HIGH_PRIORITY = 1;
 const NORMAL_PRIORITY = 5;
@@ -19,11 +24,19 @@ const HIGH_PRIORITY_TYPES = new Set([
   EmailJobType.WITHDRAWAL_REQUESTED,
 ]);
 
+// Global defaults returned when the user has no explicit preference row
+const ALL_PREF_TYPES = Object.values(NotificationPrefType);
+
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
 
-  constructor(@InjectQueue(QUEUE_NAMES.EMAIL) private readonly emailQueue: Queue<EmailJob>) {}
+  constructor(
+    @InjectQueue(QUEUE_NAMES.EMAIL) private readonly emailQueue: Queue<EmailJob>,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  // ── Email (queue) ─────────────────────────────────────────────────────────
 
   async enqueueEmail(job: EmailJob): Promise<void> {
     const priority = HIGH_PRIORITY_TYPES.has(job.type) ? HIGH_PRIORITY : NORMAL_PRIORITY;
@@ -51,5 +64,128 @@ export class NotificationsService {
     } catch (err) {
       this.logger.error('Failed to enqueue email batch:', (err as Error).message);
     }
+  }
+
+  // ── In-app notifications ──────────────────────────────────────────────────
+
+  async createNotification(data: {
+    userId: string;
+    type: NotificationType;
+    title: string;
+    body: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      await this.prisma.notification.create({
+        data: {
+          userId: data.userId,
+          type: data.type,
+          title: data.title,
+          body: data.body,
+          metadata: data.metadata as Prisma.InputJsonValue | undefined,
+        },
+      });
+    } catch (err) {
+      // In-app notification failures must NOT block the calling flow
+      this.logger.error(
+        `Failed to create notification [${data.type}] for user ${data.userId}:`,
+        (err as Error).message,
+      );
+    }
+  }
+
+  async getMyNotifications(userId: string, page: number, limit: number, unreadOnly: boolean) {
+    const { skip, take } = paginate(page, limit);
+
+    const where = { userId, ...(unreadOnly && { isRead: false }) };
+
+    const [notifications, total] = await this.prisma.$transaction([
+      this.prisma.notification.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+      }),
+      this.prisma.notification.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(notifications, total, page, limit);
+  }
+
+  async getUnreadCount(userId: string): Promise<{ count: number }> {
+    const count = await this.prisma.notification.count({
+      where: { userId, isRead: false },
+    });
+    return { count };
+  }
+
+  async markAsRead(userId: string, id: string): Promise<void> {
+    const notification = await this.prisma.notification.findUnique({ where: { id } });
+    if (!notification || notification.userId !== userId) {
+      throw new NotFoundException('Notification not found');
+    }
+
+    if (!notification.isRead) {
+      await this.prisma.notification.update({
+        where: { id },
+        data: { isRead: true, readAt: new Date() },
+      });
+    }
+  }
+
+  async markAllAsRead(userId: string): Promise<{ updated: number }> {
+    const result = await this.prisma.notification.updateMany({
+      where: { userId, isRead: false },
+      data: { isRead: true, readAt: new Date() },
+    });
+    return { updated: result.count };
+  }
+
+  async deleteNotification(userId: string, id: string): Promise<void> {
+    const notification = await this.prisma.notification.findUnique({ where: { id } });
+    if (!notification || notification.userId !== userId) {
+      throw new NotFoundException('Notification not found');
+    }
+    await this.prisma.notification.delete({ where: { id } });
+  }
+
+  // ── Notification preferences ──────────────────────────────────────────────
+
+  async getPreferences(userId: string) {
+    const stored = await this.prisma.notificationPreference.findMany({
+      where: { userId, campaignId: null },
+      select: { type: true, enabled: true },
+    });
+
+    const storedMap = new Map(stored.map((p) => [p.type, p.enabled]));
+
+    // Return all preference types with defaults for any not yet persisted
+    return ALL_PREF_TYPES.map((type) => ({
+      type,
+      enabled: storedMap.get(type) ?? true,
+    }));
+  }
+
+  async upsertPreferences(userId: string, dto: UpdateNotificationPreferencesDto) {
+    // Prisma compound unique keys don't support null fields in where clauses;
+    // use findFirst-then-update/create for global preferences (campaignId = null).
+    for (const { type, enabled } of dto.preferences) {
+      const existing = await this.prisma.notificationPreference.findFirst({
+        where: { userId, campaignId: null, type },
+      });
+
+      if (existing) {
+        await this.prisma.notificationPreference.update({
+          where: { id: existing.id },
+          data: { enabled },
+        });
+      } else {
+        await this.prisma.notificationPreference.create({
+          data: { userId, campaignId: null, type, enabled },
+        });
+      }
+    }
+
+    return this.getPreferences(userId);
   }
 }

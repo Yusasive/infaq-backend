@@ -17,7 +17,9 @@ interface PaystackVerifyResponse {
   gatewayResponse: string;
   channel: string;
   metadata: Record<string, unknown>;
-  customer: { email: string };
+  customer: { email: string; customerCode?: string };
+  subscriptionCode?: string;
+  authorizationCode?: string;
 }
 
 interface PaystackPlanResponse {
@@ -137,7 +139,10 @@ export class PaystackService {
       gateway_response: string;
       channel: string;
       metadata: Record<string, unknown>;
-      customer: { email: string };
+      customer: { email: string; customer_code?: string };
+      authorization?: { authorization_code?: string };
+      subscription?: { subscription_code: string };
+      subscription_code?: string;
     }>('GET', `/transaction/verify/${reference}`);
 
     return {
@@ -148,8 +153,41 @@ export class PaystackService {
       gatewayResponse: data.gateway_response,
       channel: data.channel,
       metadata: data.metadata,
-      customer: data.customer,
+      customer: {
+        email: data.customer.email,
+        customerCode: data.customer.customer_code,
+      },
+      authorizationCode: data.authorization?.authorization_code,
+      subscriptionCode: data.subscription?.subscription_code ?? data.subscription_code,
     };
+  }
+
+  // customerCode: CUS_xxx (preferred) or customer email.
+  // customerEmail: used for the client-side fallback filter when listing by plan only.
+  async listSubscriptions(
+    customerCode: string,
+    planCode: string,
+    customerEmail?: string,
+  ): Promise<string | null> {
+    const params = new URLSearchParams({ customer: customerCode, plan: planCode });
+    const data = await this.request<
+      Array<{ subscription_code: string; customer: { email: string } }>
+    >('GET', `/subscription?${params.toString()}`);
+    this.logger.debug(
+      `listSubscriptions [customer=${customerCode} plan=${planCode}] found ${data.length} result(s)`,
+    );
+    if (data.length > 0) return data[0].subscription_code;
+
+    // Fallback: list by plan only and match the customer email client-side.
+    // Handles cases where Paystack didn't index the customer lookup immediately.
+    const emailToMatch = customerEmail ?? customerCode;
+    const byPlan = await this.request<
+      Array<{ subscription_code: string; customer: { email: string } }>
+    >('GET', `/subscription?plan=${planCode}&perPage=50`);
+    this.logger.debug(
+      `listSubscriptions plan-only fallback [plan=${planCode}] found ${byPlan.length} result(s)`,
+    );
+    return byPlan.find((s) => s.customer?.email === emailToMatch)?.subscription_code ?? null;
   }
 
   async createPlan(params: {
@@ -169,11 +207,13 @@ export class PaystackService {
     customerEmail: string;
     planCode: string;
     startDate: string;
+    authorizationCode?: string;
   }): Promise<PaystackSubscriptionResponse> {
     const data = await this.request<{ subscription_code: string }>('POST', '/subscription', {
       customer: params.customerEmail,
       plan: params.planCode,
       start_date: params.startDate,
+      ...(params.authorizationCode && { authorization: params.authorizationCode }),
     });
     return { subscriptionCode: data.subscription_code };
   }
@@ -181,28 +221,62 @@ export class PaystackService {
   // Paystack's /subscription/disable and /enable require the customer's email_token
   // (sent in subscription notification emails), NOT the subscription code.
   // We fetch it from the subscription detail endpoint before each manage call.
-  private async getSubscriptionEmailToken(subscriptionCode: string): Promise<string> {
-    const data = await this.request<{ email_token: string }>(
-      'GET',
-      `/subscription/${subscriptionCode}`,
-    );
-    return data.email_token;
+  private async fetchSubscription(subscriptionCode: string): Promise<{
+    emailToken: string;
+    planCode: string;
+    authorizationCode: string;
+    customerEmail: string;
+  }> {
+    const data = await this.request<{
+      email_token: string;
+      plan: { plan_code: string };
+      authorization: { authorization_code: string };
+      customer: { email: string };
+    }>('GET', `/subscription/${subscriptionCode}`);
+    return {
+      emailToken: data.email_token,
+      planCode: data.plan.plan_code,
+      authorizationCode: data.authorization.authorization_code,
+      customerEmail: data.customer.email,
+    };
   }
 
   async pauseSubscription(subscriptionCode: string): Promise<void> {
-    const emailToken = await this.getSubscriptionEmailToken(subscriptionCode);
+    const { emailToken } = await this.fetchSubscription(subscriptionCode);
     await this.request('POST', '/subscription/disable', {
       code: subscriptionCode,
       token: emailToken,
     });
   }
 
-  async resumeSubscription(subscriptionCode: string): Promise<void> {
-    const emailToken = await this.getSubscriptionEmailToken(subscriptionCode);
-    await this.request('POST', '/subscription/enable', {
-      code: subscriptionCode,
-      token: emailToken,
-    });
+  // Returns the active subscription code — may be a NEW code if the old
+  // subscription was fully cancelled by Paystack (e.g. in test mode, or when
+  // the non-renewing period expired). The caller should persist the new code.
+  async resumeSubscription(subscriptionCode: string): Promise<string> {
+    const sub = await this.fetchSubscription(subscriptionCode);
+    try {
+      await this.request('POST', '/subscription/enable', {
+        code: subscriptionCode,
+        token: sub.emailToken,
+      });
+      return subscriptionCode;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('cancelled')) {
+        // Subscription is permanently cancelled (common in test mode after disable).
+        // Re-create it using the same plan and card authorization.
+        const next = new Date();
+        next.setMonth(next.getMonth() + 1);
+        const { subscriptionCode: newCode } = await this.createSubscription({
+          customerEmail: sub.customerEmail,
+          planCode: sub.planCode,
+          authorizationCode: sub.authorizationCode,
+          startDate: next.toISOString(),
+        });
+        return newCode;
+      }
+      throw err;
+    }
   }
 
   async cancelSubscription(subscriptionCode: string): Promise<void> {

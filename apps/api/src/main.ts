@@ -113,13 +113,14 @@ async function bootstrap() {
       .addTag('Donations', 'Donation flows')
       .addTag('Payments', 'Payment webhooks')
       .addTag('Withdrawals', 'Withdrawal management')
+      .addTag('Notifications', 'In-app notification management')
       .addTag('Admin', 'Admin operations')
       .addTag('Uploads', 'File upload management')
       .build();
 
     const document = SwaggerModule.createDocument(app, config);
     SwaggerModule.setup('api/docs', app, document, {
-      swaggerOptions: { persistAuthorization: true },
+      swaggerOptions: { persistAuthorization: true, withCredentials: true },
     });
 
     logger.log(`Swagger docs: http://localhost:${port}/api/docs`);

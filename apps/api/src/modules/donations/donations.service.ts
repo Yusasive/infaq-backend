@@ -7,7 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DonationStatus, CampaignStatus, RecurringFreq } from '@prisma/client';
+import { DonationStatus, CampaignStatus, RecurringFreq, NotificationType } from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -103,18 +103,24 @@ export class DonationsService {
 
     // For recurring donations, create a Paystack plan and stash the plan code + frequency
     // in Redis so verify() can create the RecurringPlan after successful payment.
-    let planCode: string | undefined;
+    //
+    // We do NOT pass the plan code to initializeTransaction. Paystack auto-creates
+    // a subscription when a plan is in the transaction, but that subscription is not
+    // immediately queryable (async propagation) and conflicts with explicit creation.
+    // Instead, we charge the customer normally to obtain a card authorization, then
+    // create the subscription explicitly in verify() using that authorization code.
     if (dto.isRecurring && dto.frequency && donorId) {
       const interval = dto.frequency === RecurringFreq.WEEKLY ? 'weekly' : 'monthly';
+      // Use donation.id in the plan name to guarantee uniqueness across retries
+      // and prevent Paystack from reusing an old plan for a different donation.
       const plan = await this.paystack.createPlan({
-        name: `INF-${campaign.id}-${donorId}`,
-        amount: Number(amountKobo),
+        name: `INF-${donation.id}`,
+        amount: Number(totalChargedKobo),
         interval,
       });
-      planCode = plan.planCode;
       await this.redis.setJson(
         `plan:init:${donation.id}`,
-        { planCode, frequency: dto.frequency },
+        { planCode: plan.planCode, frequency: dto.frequency },
         86400,
       );
     }
@@ -129,7 +135,6 @@ export class DonationsService {
         campaignTitle: campaign.title,
         coverFee: dto.coverFee ?? false,
       },
-      ...(planCode && { planCode }),
       // Attach campaign subaccount so Paystack tracks this transaction per campaign.
       // bearer: 'account' means Infaq absorbs Paystack's transaction fee.
       ...(campaign.subaccountCode && {
@@ -157,37 +162,48 @@ export class DonationsService {
     });
     if (!donation) throw new NotFoundException('Donation not found');
 
-    // Idempotent
-    if (donation.status === DonationStatus.SUCCESSFUL) {
+    // Idempotent — but fall through for recurring donations that are SUCCESSFUL yet
+    // have no linked plan (can happen if a previous verify call failed mid-flight
+    // after marking the payment successful but before creating the RecurringPlan).
+    const needsPlanRecovery =
+      donation.status === DonationStatus.SUCCESSFUL &&
+      donation.isRecurring &&
+      !donation.recurringPlanId;
+
+    if (donation.status === DonationStatus.SUCCESSFUL && !needsPlanRecovery) {
       return { verified: true, donation };
     }
 
     const verification = await this.paystack.verifyTransaction(reference);
 
-    if (verification.status !== 'success') {
-      await this.prisma.donation.update({
-        where: { id: donation.id },
-        data: { status: DonationStatus.FAILED },
-      });
-      throw new BadRequestException('Payment verification failed');
+    if (!needsPlanRecovery) {
+      if (verification.status !== 'success') {
+        await this.prisma.donation.update({
+          where: { id: donation.id },
+          data: { status: DonationStatus.FAILED },
+        });
+        throw new BadRequestException('Payment verification failed');
+      }
+
+      // The amount Paystack charged must match what we stored (amountKobo + any fee the
+      // donor opted to cover). A mismatch signals a tampered reference or a gateway bug.
+      const expectedKobo = Number(donation.amountKobo) + Number(donation.feeCoveredKobo);
+      if (verification.amount !== expectedKobo) {
+        this.logger.error(
+          `Amount mismatch on verify — ref: ${reference}, expected: ${expectedKobo}, got: ${verification.amount}`,
+        );
+        throw new BadRequestException(
+          'Payment amount does not match the expected donation amount. Please contact support.',
+        );
+      }
     }
 
-    // The amount Paystack charged must match what we stored (amountKobo + any fee the
-    // donor opted to cover). A mismatch signals a tampered reference or a gateway bug.
-    const expectedKobo = Number(donation.amountKobo) + Number(donation.feeCoveredKobo);
-    if (verification.amount !== expectedKobo) {
-      this.logger.error(
-        `Amount mismatch on verify — ref: ${reference}, expected: ${expectedKobo}, got: ${verification.amount}`,
-      );
-      throw new BadRequestException(
-        'Payment amount does not match the expected donation amount. Please contact support.',
-      );
-    }
-
-    const updated = await this.prisma.donation.update({
-      where: { id: donation.id },
-      data: { status: DonationStatus.SUCCESSFUL },
-    });
+    const updated = needsPlanRecovery
+      ? donation
+      : await this.prisma.donation.update({
+          where: { id: donation.id },
+          data: { status: DonationStatus.SUCCESSFUL },
+        });
 
     // Invalidate campaign stats cache
     await this.redis.del(`campaign:stats:${donation.campaignId}`);
@@ -205,7 +221,7 @@ export class DonationsService {
         : Promise.resolve(null),
       this.prisma.campaign.findUnique({
         where: { id: donation.campaignId },
-        select: { title: true },
+        select: { title: true, createdById: true },
       }),
     ]);
 
@@ -224,11 +240,42 @@ export class DonationsService {
             nextChargeDate.setMonth(nextChargeDate.getMonth() + 1);
           }
 
-          const { subscriptionCode } = await this.paystack.createSubscription({
-            customerEmail,
-            planCode: planInit.planCode,
-            startDate: nextChargeDate.toISOString(),
-          });
+          // Create the subscription explicitly using the card authorization from
+          // this payment. We do NOT rely on Paystack's plan-in-transaction
+          // auto-subscription because it isn't immediately queryable (async
+          // propagation) and would cause "already in place" collisions.
+          //
+          // On retry (donation already SUCCESSFUL but plan not linked), the
+          // subscription will already exist, so we fall back to listing it.
+          const customerCode = verification.customer.customerCode;
+          const subscriptionCode = await this.paystack
+            .createSubscription({
+              customerEmail,
+              planCode: planInit.planCode,
+              authorizationCode: verification.authorizationCode,
+              startDate: nextChargeDate.toISOString(),
+            })
+            .then((r) => r.subscriptionCode)
+            .catch(async (err: Error) => {
+              if (err.message.includes('already in place')) {
+                // Retry path: subscription was explicitly created in a prior call,
+                // so it IS queryable (unlike auto-created ones).
+                return this.paystack.listSubscriptions(
+                  customerCode ?? customerEmail,
+                  planInit.planCode,
+                  customerEmail,
+                );
+              }
+              throw err;
+            });
+
+          if (!subscriptionCode) {
+            this.logger.error(
+              `Could not resolve subscription code for donation ${donation.id} ` +
+                `(customerCode=${customerCode}, planCode=${planInit.planCode})`,
+            );
+            throw new BadRequestException('Could not link recurring plan. Please contact support.');
+          }
 
           const recurringPlan = await this.prisma.recurringPlan.create({
             data: {
@@ -270,6 +317,17 @@ export class DonationsService {
       await this.prisma.donation.update({
         where: { id: donation.id },
         data: { receiptSentAt: new Date() },
+      });
+    }
+
+    // Notify campaign owner about the new donation
+    if (campaign?.createdById) {
+      await this.notifications.createNotification({
+        userId: campaign.createdById,
+        type: NotificationType.DONATION_RECEIVED,
+        title: 'New donation received',
+        body: `${donation.donorName ?? 'Someone'} donated ${formatKoboToNaira(donation.amountKobo)} to your campaign "${campaign.title}"`,
+        metadata: { campaignId: donation.campaignId, donationId: donation.id },
       });
     }
 
@@ -421,12 +479,18 @@ export class DonationsService {
           data: { status: 'PAUSED' },
         });
 
-      case 'resume':
-        await this.paystack.resumeSubscription(plan.gatewayPlanId);
+      case 'resume': {
+        // resumeSubscription may return a NEW subscription code if Paystack had
+        // permanently cancelled the old one (common in test mode after disable).
+        const activeCode = await this.paystack.resumeSubscription(plan.gatewayPlanId);
         return this.prisma.recurringPlan.update({
           where: { id: planId },
-          data: { status: 'ACTIVE' },
+          data: {
+            status: 'ACTIVE',
+            gatewayPlanId: activeCode,
+          },
         });
+      }
 
       case 'cancel':
         await this.paystack.cancelSubscription(plan.gatewayPlanId);
