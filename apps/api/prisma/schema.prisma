@@ -113,6 +113,18 @@ enum NotificationPrefType {
   DONATION_RECEIPT
 }
 
+enum NotificationType {
+  DONATION_RECEIVED
+  CAMPAIGN_APPROVED
+  CAMPAIGN_REJECTED
+  WITHDRAWAL_APPROVED
+  WITHDRAWAL_REJECTED
+  KYC_APPROVED
+  KYC_DECLINED
+  CAMPAIGN_UPDATE
+  SYSTEM
+}
+
 enum CampaignerTier {
   UNVERIFIED
   BASIC
@@ -159,6 +171,7 @@ model User {
   notificationPreferences NotificationPreference[]
   kycSubmissions          KycSubmission[]
   kycReviews              KycSubmission[]          @relation("KycReviewer")
+  inAppNotifications      Notification[]
 
   @@index([email])
   @@index([role])
@@ -438,4 +451,22 @@ model KycSubmission {
   @@index([userId])
   @@index([status])
   @@index([targetTier])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String
+  metadata  Json?
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([userId, isRead])
+  @@index([createdAt])
 }

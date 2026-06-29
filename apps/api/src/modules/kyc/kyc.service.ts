@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { KycStatus, KycTierTarget, CampaignerTier } from '@prisma/client';
+import { KycStatus, KycTierTarget, CampaignerTier, NotificationType } from '@prisma/client';
 import { PrismaService } from '../../common/services/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
@@ -227,6 +227,14 @@ export class KycService {
       },
     });
 
+    await this.notifications.createNotification({
+      userId: submission.userId,
+      type: NotificationType.KYC_APPROVED,
+      title: 'KYC verification approved',
+      body: `Your identity verification has been approved. You've been promoted to ${newTier} tier.`,
+      metadata: { submissionId, newTier },
+    });
+
     this.logger.log(`KYC approved: submission=${submissionId} newTier=${newTier}`);
     return { message: `KYC approved. User promoted to ${newTier}` };
   }
@@ -273,6 +281,18 @@ export class KycService {
         resubmissionsLeft: isPermanent ? 0 : MAX_KYC_RESUBMISSIONS - submission.resubmissionCount,
         dashboardUrl: `${this.config.get('APP_URL')}/dashboard`,
       },
+    });
+
+    await this.notifications.createNotification({
+      userId: submission.userId,
+      type: NotificationType.KYC_DECLINED,
+      title: isPermanent
+        ? 'KYC verification permanently rejected'
+        : 'KYC verification not approved',
+      body: isPermanent
+        ? `Your identity verification was permanently rejected. Reason: ${dto.reason}`
+        : `Your identity verification was not approved. Reason: ${dto.reason}${!isPermanent ? ` You have ${MAX_KYC_RESUBMISSIONS - submission.resubmissionCount} resubmission(s) remaining.` : ''}`,
+      metadata: { submissionId, isPermanent, targetTier: submission.targetTier },
     });
 
     this.logger.log(`KYC ${newStatus}: submission=${submissionId}`);

@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { WithdrawalStatus, CampaignStatus } from '@prisma/client';
+import { WithdrawalStatus, CampaignStatus, NotificationType } from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -274,6 +274,15 @@ export class WithdrawalsService {
       return w;
     });
 
+    // Notify campaign owner that their withdrawal has been approved
+    await this.notifications.createNotification({
+      userId: withdrawal.campaign.createdById,
+      type: NotificationType.WITHDRAWAL_APPROVED,
+      title: 'Withdrawal approved',
+      body: `Your withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}" has been approved.`,
+      metadata: { withdrawalId, campaignId: withdrawal.campaignId },
+    });
+
     return updated;
   }
 
@@ -321,6 +330,21 @@ export class WithdrawalsService {
           amount: formatKoboToNaira(withdrawal.amountKobo),
           reason: dto.rejectionReason,
         },
+      });
+    }
+
+    // Notify campaign owner about the rejection
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: withdrawal.campaignId },
+      select: { title: true, createdById: true },
+    });
+    if (campaign) {
+      await this.notifications.createNotification({
+        userId: campaign.createdById,
+        type: NotificationType.WITHDRAWAL_REJECTED,
+        title: 'Withdrawal not approved',
+        body: `A withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for your campaign "${campaign.title}" was rejected. Reason: ${dto.rejectionReason}`,
+        metadata: { withdrawalId, campaignId: withdrawal.campaignId },
       });
     }
 

@@ -73,7 +73,23 @@ export class CampaignsService {
       this.prisma.campaign.count({ where }),
     ]);
 
-    const result = buildPaginatedResponse(campaigns, total, page, limit);
+    const campaignIds = campaigns.map((c) => c.id);
+    const raisedTotals = await this.prisma.donation.groupBy({
+      by: ['campaignId'],
+      where: { campaignId: { in: campaignIds }, status: 'SUCCESSFUL' },
+      _sum: { amountKobo: true },
+    });
+
+    const raisedMap = Object.fromEntries(
+      raisedTotals.map((r) => [r.campaignId, (r._sum.amountKobo ?? 0n).toString()]),
+    );
+
+    const enriched = campaigns.map((c) => ({
+      ...c,
+      amountRaisedKobo: raisedMap[c.id] ?? '0',
+    }));
+
+    const result = buildPaginatedResponse(enriched, total, page, limit);
     await this.redis.setJson(cacheKey, result, 30);
     return result;
   }
@@ -370,7 +386,23 @@ export class CampaignsService {
       this.prisma.campaign.count({ where }),
     ]);
 
-    return buildPaginatedResponse(campaigns, total, page, limit);
+    const campaignIds = campaigns.map((c) => c.id);
+    const raisedTotals = await this.prisma.donation.groupBy({
+      by: ['campaignId'],
+      where: { campaignId: { in: campaignIds }, status: 'SUCCESSFUL' },
+      _sum: { amountKobo: true },
+    });
+
+    const raisedMap = Object.fromEntries(
+      raisedTotals.map((r) => [r.campaignId, (r._sum.amountKobo ?? 0n).toString()]),
+    );
+
+    const enriched = campaigns.map((c) => ({
+      ...c,
+      amountRaisedKobo: raisedMap[c.id] ?? '0',
+    }));
+
+    return buildPaginatedResponse(enriched, total, page, limit);
   }
 
   async findMyOne(campaignId: string, userId: string) {

@@ -43,6 +43,7 @@ export class DonationsController {
   constructor(private readonly donationsService: DonationsService) {}
 
   @Public()
+  @UseGuards(OptionalJwtAuthGuard)
   @Post('donations/initiate')
   @HttpCode(HttpStatus.CREATED)
   @Throttle({ donation: { limit: 10, ttl: 60000 } })
