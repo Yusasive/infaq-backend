@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Campaign, CampaignStatus, ReviewAction, Prisma } from '@prisma/client';
+import { Campaign, CampaignStatus, ReviewAction, Prisma, NotificationType } from '@prisma/client';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -335,6 +335,13 @@ export class CampaignVerificationService {
             campaignUrl,
           },
         });
+        await this.notifications.createNotification({
+          userId: original.submittedById,
+          type: NotificationType.CAMPAIGN_APPROVED,
+          title: 'Campaign approved!',
+          body: `Your campaign "${original.title}" has been approved and is now live.`,
+          metadata: { campaignId: original.id, campaignSlug: original.slug },
+        });
         break;
 
       case CampaignStatus.REJECTED:
@@ -346,6 +353,13 @@ export class CampaignVerificationService {
             campaignTitle: original.title,
             reason: options.rejectionReason ?? '',
           },
+        });
+        await this.notifications.createNotification({
+          userId: original.submittedById,
+          type: NotificationType.CAMPAIGN_REJECTED,
+          title: 'Campaign not approved',
+          body: `Your campaign "${original.title}" was not approved. Reason: ${options.rejectionReason ?? 'See admin feedback.'}`,
+          metadata: { campaignId: original.id, campaignSlug: original.slug },
         });
         break;
     }
