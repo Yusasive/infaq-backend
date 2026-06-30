@@ -33,8 +33,7 @@ Thumbs.db
 coverage/
 
 # Local test UIs (never commit)
-*-test.html
-auth-test.html
+test-html/
 staging.md
 production.md
 

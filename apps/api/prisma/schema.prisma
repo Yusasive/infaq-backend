@@ -143,6 +143,13 @@ enum KycTierTarget {
   VERIFIED
 }
 
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
 // ─── Models ───────────────────────────────────────────────────────────────────
 
 model User {
@@ -153,6 +160,13 @@ model User {
   isCampaigner  Boolean   @default(false)
   firstName     String?
   lastName      String?
+  phone         String?
+  avatarUrl     String?
+  bio           String?
+  dateOfBirth   DateTime?
+  gender        Gender?
+  country       String?
+  city          String?
   emailVerified DateTime?
   lastLoginAt   DateTime?
   mfaEnabled    Boolean   @default(false)

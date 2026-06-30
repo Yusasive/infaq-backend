@@ -31,6 +31,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { VerifyMfaDto, ConfirmMfaDto } from './dto/mfa.dto';
 import { ForgotPasswordDto, ResetPasswordDto } from './dto/password.dto';
+import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -253,19 +254,27 @@ export class AuthController {
 
   @Patch('profile')
   @ApiBearerAuth('access-token')
-  @ApiOperation({ summary: 'Update first/last name' })
+  @ApiOperation({ summary: 'Update user profile' })
   @ApiOkResponse({
     schema: {
       example: {
         success: true,
-        data: { id: 'cuid_example', firstName: 'Yusuf', lastName: 'Abdullahi' },
+        data: {
+          id: 'cuid_example',
+          firstName: 'Yusuf',
+          lastName: 'Abdullahi',
+          phone: '+2348012345678',
+          avatarUrl: 'https://example.com/avatar.jpg',
+          bio: 'A passionate donor.',
+          dateOfBirth: '1995-06-15T00:00:00.000Z',
+          gender: 'MALE',
+          country: 'Nigeria',
+          city: 'Lagos',
+        },
       },
     },
   })
-  updateProfile(
-    @CurrentUser() user: JwtPayload,
-    @Body() body: { firstName?: string; lastName?: string },
-  ) {
+  updateProfile(@CurrentUser() user: JwtPayload, @Body() body: UpdateProfileDto) {
     return this.authService.updateProfile(user.sub, body);
   }
 
