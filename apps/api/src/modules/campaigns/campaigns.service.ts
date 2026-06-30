@@ -454,7 +454,7 @@ export class CampaignsService {
     const [totalRaised, activeCampaigns, donorCount] = await this.prisma.$transaction([
       this.prisma.donation.aggregate({
         where: { status: 'SUCCESSFUL' },
-        _sum: { netAmountKobo: true },
+        _sum: { amountKobo: true },
       }),
       this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
       this.prisma.donation.groupBy({
@@ -465,7 +465,7 @@ export class CampaignsService {
     ]);
 
     const stats = {
-      totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+      totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       activeCampaigns,
       donorCount: donorCount.length,
     };
