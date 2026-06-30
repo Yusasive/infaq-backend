@@ -80,7 +80,6 @@ export class KycService {
         targetTier,
         documentUrls: dto.documentUrls,
         nin: dto.nin,
-        bvn: dto.bvn,
         resubmissionCount,
       },
     });

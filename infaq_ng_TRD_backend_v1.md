@@ -220,32 +220,48 @@ enum PaymentGateway  { PAYSTACK | STRIPE }
 enum RecurringFreq   { WEEKLY | MONTHLY }
 enum RecurringStatus { ACTIVE | PAUSED | CANCELLED }
 enum WithdrawalStatus { PENDING | APPROVED | REJECTED | DISBURSED | FAILED }
+enum Gender           { MALE | FEMALE | OTHER | PREFER_NOT_TO_SAY }
+enum CampaignerTier   { UNVERIFIED | BASIC | VERIFIED }
+enum KycStatus        { PENDING | APPROVED | DECLINED | PERMANENTLY_REJECTED }
+enum KycTierTarget    { BASIC | VERIFIED }
 ```
 
 ### 4.3 User
 
 ```prisma
 model User {
-  id             String    @id @default(cuid())
-  email          String    @unique
-  passwordHash   String?   // null for OAuth users (Phase 2)
-  role           UserRole  @default(DONOR)
-  isCampaigner   Boolean   @default(false)
+  id             String         @id @default(cuid())
+  email          String         @unique
+  passwordHash   String?        // null for OAuth users (Phase 2)
+  role           UserRole       @default(DONOR)
+  isCampaigner   Boolean        @default(false)
   firstName      String?
   lastName       String?
+  phone          String?
+  avatarUrl      String?
+  bio            String?
+  dateOfBirth    DateTime?
+  gender         Gender?
+  country        String?
+  city           String?
   emailVerified  DateTime?
   lastLoginAt    DateTime?
-  mfaEnabled     Boolean   @default(false)   // Required for ADMIN/SUPER_ADMIN
-  mfaSecret      String?                      // AES-256 encrypted TOTP secret
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
-  deletedAt      DateTime?                    // Soft delete
+  mfaEnabled     Boolean        @default(false)   // Required for ADMIN/SUPER_ADMIN
+  mfaSecret      String?                           // AES-256 encrypted TOTP secret
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?                         // Soft delete
+  campaignerTier CampaignerTier @default(UNVERIFIED)
 
-  donations        Donation[]
-  subscriptions    RecurringPlan[]
-  campaignsOwned   Campaign[]       @relation("CampaignOwner")
-  reviewLogs       CampaignReviewLog[]
-  refreshTokens    RefreshToken[]
+  donations               Donation[]
+  subscriptions           RecurringPlan[]
+  campaignsOwned          Campaign[]              @relation("CampaignOwner")
+  reviewLogs              CampaignReviewLog[]
+  refreshTokens           RefreshToken[]
+  notificationPreferences NotificationPreference[]
+  kycSubmissions          KycSubmission[]
+  kycReviews              KycSubmission[]         @relation("KycReviewer")
+  inAppNotifications      Notification[]
 }
 ```
 

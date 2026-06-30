@@ -28,7 +28,6 @@ Tier upgrades must be sequential: `UNVERIFIED → BASIC → VERIFIED`.
 | `targetTier`   | `BASIC` \| `VERIFIED` | yes      | Must be one of the two accepted enum values                |
 | `documentUrls` | `string[]`            | yes      | At least 1 item; every item must be a valid `https://` URL |
 | `nin`          | `string`              | no       | Exactly **11 digits**, no spaces or special characters     |
-| `bvn`          | `string`              | no       | Exactly **11 digits**, no spaces or special characters     |
 
 ---
 
@@ -65,7 +64,7 @@ Submit a KYC application.
 }
 ```
 
-**Request body (full — with NIN and BVN)**
+**Request body (full — with NIN)**
 
 ```json
 {
@@ -74,8 +73,7 @@ Submit a KYC application.
     "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/national_id_front.jpg",
     "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/national_id_back.jpg"
   ],
-  "nin": "12345678901",
-  "bvn": "22345678901"
+  "nin": "12345678901"
 }
 ```
 
@@ -94,7 +92,6 @@ Submit a KYC application.
       "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/national_id_back.jpg"
     ],
     "nin": "12345678901",
-    "bvn": "22345678901",
     "resubmissionCount": 0,
     "createdAt": "2026-06-03T10:00:00.000Z"
   }
@@ -118,7 +115,7 @@ Submit a KYC application.
 }
 ```
 
-**Request body (full — with NIN and BVN)**
+**Request body (full — with NIN)**
 
 ```json
 {
@@ -128,8 +125,7 @@ Submit a KYC application.
     "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/cac_certificate.jpg",
     "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/utility_bill.jpg"
   ],
-  "nin": "98765432101",
-  "bvn": "11234567890"
+  "nin": "98765432101"
 }
 ```
 
@@ -149,7 +145,6 @@ Submit a KYC application.
       "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/utility_bill.jpg"
     ],
     "nin": "98765432101",
-    "bvn": "11234567890",
     "resubmissionCount": 0,
     "createdAt": "2026-06-03T11:00:00.000Z"
   }
@@ -166,7 +161,7 @@ Submit a KYC application.
 | `400`  | Must reach BASIC before applying for VERIFIED    |
 | `400`  | Existing PENDING submission for this tier        |
 | `400`  | `documentUrls` is empty or contains invalid URLs |
-| `400`  | `nin` or `bvn` is not exactly 11 digits          |
+| `400`  | `nin` is not exactly 11 digits                   |
 | `403`  | Permanently rejected — cannot resubmit           |
 
 ---
@@ -348,7 +343,6 @@ Get a single KYC submission by ID.
       "https://res.cloudinary.com/ddxssowqb/image/upload/v1234567890/kyc/national_id_back.jpg"
     ],
     "nin": "12345678901",
-    "bvn": "22345678901",
     "resubmissionCount": 0,
     "user": {
       "id": "clyyy",

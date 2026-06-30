@@ -22,6 +22,7 @@ import {
   ApiOkResponse,
   ApiCreatedResponse,
   ApiProduces,
+  ApiBody,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
@@ -142,6 +143,8 @@ export class DonationsController {
   @Get('me/donations')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Authenticated donor donation history' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiOkResponse({
     schema: {
       example: {
@@ -210,6 +213,14 @@ export class DonationsController {
   @Patch('me/recurring/:planId')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Pause, resume, or cancel recurring donation plan' })
+  @ApiBody({
+    schema: {
+      properties: {
+        action: { type: 'string', enum: ['pause', 'resume', 'cancel'], example: 'pause' },
+      },
+      required: ['action'],
+    },
+  })
   @ApiOkResponse({
     schema: {
       example: {

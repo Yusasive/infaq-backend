@@ -44,23 +44,10 @@ COPY --from=builder /app/apps/api/dist       ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma     ./apps/api/prisma
 COPY --from=builder /app/apps/api/infaq.jpg  ./apps/api/infaq.jpg
 COPY --from=builder /app/packages/types/dist ./packages/types/dist
-# Copy generated Prisma client (standard location)
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
 
-# pnpm's @prisma/client loads enums from its own virtual store path
-# (.pnpm/@prisma+client@X/node_modules/.prisma/client), not the root .prisma.
-# Sync the generated client there so CauseType / GivingType are defined.
-RUN node -e " \
-  const fs = require('fs'), p = require('path'); \
-  const base = '/app/node_modules/.pnpm'; \
-  const entry = fs.readdirSync(base).find(d => d.startsWith('@prisma+client@')); \
-  if (entry) { \
-    const dest = p.join(base, entry, 'node_modules/.prisma/client'); \
-    fs.mkdirSync(dest, { recursive: true }); \
-    fs.cpSync('/app/node_modules/.prisma/client', dest, { recursive: true, force: true }); \
-    console.log('Synced Prisma client to', dest); \
-  } \
-"
+# Generate the Prisma client directly into the production node_modules.
+# prisma generate writes to the pnpm virtual store (no custom output needed).
+RUN prisma generate --schema=./apps/api/prisma/schema.prisma
 
 WORKDIR /app/apps/api
 

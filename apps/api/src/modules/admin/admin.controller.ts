@@ -19,6 +19,7 @@ import {
   ApiOkResponse,
   ApiCreatedResponse,
   ApiProduces,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { Response } from 'express';
 import { CampaignStatus } from '@prisma/client';
@@ -124,6 +125,9 @@ export class AdminController {
 
   @Get('campaigns')
   @ApiOperation({ summary: 'List all campaigns with optional status filter' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({ name: 'status', required: false, enum: CampaignStatus })
   @ApiOkResponse({
     schema: {
       example: {
@@ -265,6 +269,8 @@ export class AdminController {
 
   @Get('campaigns/updates')
   @ApiOperation({ summary: 'List campaign updates pending admin approval' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiOkResponse({
     schema: {
       example: {

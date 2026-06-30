@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { User } from '@prisma/client';
+import { User, Gender } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as OTPAuth from 'otpauth';
 import * as QRCode from 'qrcode';
@@ -504,11 +504,25 @@ export class AuthService {
 
   async updateProfile(
     userId: string,
-    data: { firstName?: string; lastName?: string },
+    data: {
+      firstName?: string;
+      lastName?: string;
+      phone?: string;
+      avatarUrl?: string;
+      bio?: string;
+      dateOfBirth?: string;
+      gender?: Gender;
+      country?: string;
+      city?: string;
+    },
   ): Promise<Partial<User>> {
+    const { dateOfBirth, ...rest } = data;
     const user = await this.prisma.user.update({
       where: { id: userId },
-      data,
+      data: {
+        ...rest,
+        ...(dateOfBirth ? { dateOfBirth: new Date(dateOfBirth) } : {}),
+      },
     });
     return this.sanitizeUser(user);
   }

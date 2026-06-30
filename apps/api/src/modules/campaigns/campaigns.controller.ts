@@ -330,6 +330,8 @@ export class CampaignsController {
   @UseGuards(IsCampaignerGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: "List authenticated campaigner's campaigns" })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 12 })
   @ApiOkResponse({
     schema: {
       example: {
