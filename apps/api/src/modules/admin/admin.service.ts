@@ -46,7 +46,7 @@ export class AdminService {
         this.prisma.campaign.count({ where: { status: 'LIVE', deletedAt: null } }),
         this.prisma.donation.aggregate({
           where: { status: 'SUCCESSFUL' },
-          _sum: { netAmountKobo: true },
+          _sum: { amountKobo: true },
         }),
         this.prisma.withdrawal.aggregate({
           where: { status: 'PENDING' },
@@ -58,7 +58,7 @@ export class AdminService {
     const stats = {
       pendingReviewCount,
       liveCampaignCount,
-      totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+      totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       pendingWithdrawalsCount: pendingWithdrawals._count,
       pendingWithdrawalsAmountKobo: (pendingWithdrawals._sum.amountKobo ?? 0n).toString(),
     };

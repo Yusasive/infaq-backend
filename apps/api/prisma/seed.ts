@@ -124,6 +124,44 @@ const stories: Record<string, string> = {
 <p>Many of the students needed partial payment support to remain enrolled. Among them was an orphan who had no financial backing and required full tuition assistance to continue his studies.</p>
 <p>Through the generosity of our donors, we raised ₦300,000, which was disbursed directly toward the students' school fees. Payments were made transparently to ensure accountability and impact.</p>
   `.trim(),
+
+  'save-kareemah-heart-surgery': `
+<p><strong>URGENT APPEAL: HELP SAVE THE LIFE OF OUR SISTER</strong></p>
+<p>Our dear sister, <strong>Kareemah Opeyemi Abubakar</strong>, a graduate of the University of Ilorin, Faculty of Education, has been diagnosed with a <strong>Congenital Heart Defect (CHD)</strong> known as <strong>Ebstein's Anomaly</strong>. She has already endured months of severe illness, repeated hospital visits, numerous investigations, and a major chest surgery.</p>
+<p>Despite everything she has gone through, doctors have confirmed that she now requires <strong>open-heart surgery</strong> to save her life.</p>
+<p>Unfortunately, the surgery has been delayed solely because of the financial burden.</p>
+<p><strong>The estimated cost of the surgery is ₦15,000,000.</strong></p>
+<p>No family should have to watch their loved one suffer simply because they cannot afford life-saving treatment.</p>
+<p>Today, we have an opportunity to become part of her healing. Whether your contribution is ₦500, ₦1,000, ₦5,000, ₦10,000, or more, every naira brings her one step closer to surgery.</p>
+<p>If you're unable to donate, please help by sharing this appeal across your WhatsApp Status, Telegram channels, Facebook, Instagram, and every platform available to you. A single share may reach the person Allah has chosen to complete this fundraising.</p>
+<p><em>The Prophet ﷺ said: "Whoever saves one life, it is as though he has saved all mankind." (Qur'an 5:32)</em></p>
+<p>Let us come together and be the means Allah uses to restore our sister's health.</p>
+  `.trim(),
+
+  'abu-hameedah-motorcycle': `
+<p>Just days before Eid, Abu Hameedah's motorcycle — the very tool he used to provide for his pregnant wife and three daughters — was stolen. In a single moment, a hardworking father lost the means through which he fed his family, paid bills, and struggled each day to make ends meet.</p>
+<p>Since then, life has become increasingly difficult for the family. What was once a modest but stable source of income is now gone, leaving them to face uncertainty and hardship. For Abu Hameedah, the pain is not just losing a motorcycle, but watching his ability to provide for his loved ones slip away.</p>
+<p>Rather than giving temporary relief, we are helping Abu Hameedah regain his dignity and independence by replacing the motorcycle that sustained his family. Alhamdulillah, half of the amount has already been raised. We are now seeking compassionate hearts to help complete the balance of ₦350,000 and put this father back on the road.</p>
+<p><em>The Prophet ﷺ said: "Whoever relieves a believer of a hardship in this world, Allah will relieve him of a hardship on the Day of Resurrection." (Muslim)</em></p>
+<p>Help a father provide again. Help a family stand again.</p>
+  `.trim(),
+
+  'emergency-csection-umm-hanifah': `
+<p>As-salāmu ʿalaykum wa raḥmatullāhi wa barakātuh.</p>
+<p>Our dear sister, Umm Hanifah, urgently required a Cesarean Section (C-Section) to safely deliver her baby. Her family had been facing severe financial hardship, and while her husband was struggling to raise the required funds for the delivery, he was involved in an accident, making an already difficult situation even more painful.</p>
+<p>We appealed to the kindness and compassion of the Ummah to help this family through this critical moment. Alhamdulillāh, through your generosity, the campaign goal was met in full and mother and child are safe.</p>
+<p>Allah reminds us: <em>"Whoever relieves a believer of a hardship in this world, Allah will relieve him of a hardship on the Day of Resurrection." (Sahih Muslim)</em></p>
+  `.trim(),
+
+  'gift-a-shoe-today': `
+<p><strong>Everyone needs a good fit to pursue their dreams.</strong></p>
+<p>Many Almajiri children in Kano State walk barefoot daily on hot and rough roads, leaving painful stripes and wounds on their feet. We are raising this campaign to donate 100 pairs of shoes to those in need.</p>
+<p>Through this campaign, we provide shoes to help these children walk with comfort, dignity, and confidence. A simple pair of shoes can restore hope and remind a child that they matter.</p>
+<p>For now, this campaign is focused on Kano State, with plans to expand to Kaduna and Zaria soon.</p>
+<p><strong>Join the "Gift a Shoe Today" Campaign.</strong></p>
+<p>With just ₦2,000, you can buy a pair of shoes for an Almajiri child and put a smile on a young face.</p>
+<p><em>Gift a Shoe Today. Put a Smile on the Face of the Needy.</em></p>
+  `.trim(),
 };
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
@@ -389,6 +427,85 @@ async function main() {
       createdAt: new Date('2023-09-01'),
       completedAt: new Date('2023-11-01'),
     },
+    {
+      slug: 'save-kareemah-heart-surgery',
+      title: 'Help Save the Life of Our Sister Kareemah',
+      tagline:
+        'Kareemah Opeyemi Abubakar has been diagnosed with Ebstein\'s Anomaly and urgently needs open-heart surgery costing ₦15,000,000. Help save her life.',
+      causeType: CauseType.HEALTH,
+      givingType: GivingType.SADAQAH,
+      recipientType: RecipientType.INDIVIDUAL,
+      urgencyLevel: UrgencyLevel.EMERGENCY,
+      status: CampaignStatus.LIVE,
+      goalNaira: 15_000_000,
+      raisedNaira: 1_337_936,
+      coverImages: ['/images/sister.jpg'],
+      createdAt: new Date('2026-05-01'),
+      bank: {
+        accountNumber: '0237974197',
+        bankCode: '058',
+        bankName: 'GT Bank',
+        accountName: 'Save Kareemah Abubakar Opeyemi',
+      },
+    },
+    {
+      slug: 'abu-hameedah-motorcycle',
+      title: "A Father's Livelihood Disappeared Overnight",
+      tagline:
+        "Abu Hameedah's motorcycle — his sole means of providing for his pregnant wife and three daughters — was stolen just before Eid. Help us replace it and restore his family's stability.",
+      causeType: CauseType.HUMANITARIAN,
+      givingType: GivingType.SADAQAH,
+      recipientType: RecipientType.INDIVIDUAL,
+      urgencyLevel: UrgencyLevel.HIGH,
+      status: CampaignStatus.LIVE,
+      goalNaira: 650_000,
+      raisedNaira: 300_000,
+      coverImages: ['/images/help.png'],
+      createdAt: new Date('2026-05-15'),
+      bank: {
+        accountNumber: '9778827337',
+        bankCode: '102',
+        bankName: 'Titan Trust Bank',
+        accountName: 'Sadaqah Abu Hameedah',
+      },
+    },
+    {
+      slug: 'emergency-csection-umm-hanifah',
+      title: 'A Cry for Help for Umm Hanifah',
+      tagline:
+        'Umm Hanifah urgently needed a C-Section to safely deliver her baby. Her husband was injured in an accident while raising funds. Campaign completed — mother and child are safe.',
+      causeType: CauseType.HEALTH,
+      givingType: GivingType.SADAQAH,
+      recipientType: RecipientType.INDIVIDUAL,
+      urgencyLevel: UrgencyLevel.EMERGENCY,
+      status: CampaignStatus.COMPLETED,
+      goalNaira: 300_000,
+      raisedNaira: 300_000,
+      coverImages: ['/images/maternal-health-faceless.png'],
+      createdAt: new Date('2026-05-01'),
+      completedAt: new Date('2026-05-30'),
+      bank: {
+        accountNumber: '9768373734',
+        bankCode: '102',
+        bankName: 'Titan Trust Bank',
+        accountName: 'Support Umm Hanifah',
+      },
+    },
+    {
+      slug: 'gift-a-shoe-today',
+      title: 'Gift a Shoe Today',
+      tagline:
+        'Many Almajiri children in Kano State walk barefoot daily on hot and rough roads. Join our campaign to donate 100 pairs of shoes and put a smile on a young face.',
+      causeType: CauseType.HUMANITARIAN,
+      givingType: GivingType.SADAQAH,
+      recipientType: RecipientType.CHARITY,
+      urgencyLevel: UrgencyLevel.NORMAL,
+      status: CampaignStatus.LIVE,
+      goalNaira: 200_000,
+      raisedNaira: 20_000,
+      coverImages: ['/images/get_a_shoe.jpg'],
+      createdAt: new Date('2026-06-01'),
+    },
   ];
 
   // ── Seed campaigns ─────────────────────────────────────────────────────────
@@ -528,6 +645,39 @@ async function main() {
     }
 
     console.log(`  ✅ ${seed.slug} [${seed.status}]`);
+  }
+
+  // ── Raised-amount top-ups (idempotent patches for existing installs) ─────────
+
+  // 1000-quran-donation-rally: raised was ₦250k at initial seed, now ₦385k (+₦135k)
+  const quranCampaign = await prisma.campaign.findUnique({
+    where: { slug: '1000-quran-donation-rally' },
+  });
+  if (quranCampaign) {
+    const topupRef = 'SEED_TOPUP_QURAN_001';
+    const existingTopup = await prisma.donation.findUnique({ where: { gatewayReference: topupRef } });
+    if (!existingTopup) {
+      await prisma.donation.create({
+        data: {
+          campaignId: quranCampaign.id,
+          donorId: null,
+          amountKobo: ngn(135_000),
+          netAmountKobo: ngn(135_000),
+          feeCoveredKobo: BigInt(0),
+          currency: 'NGN',
+          paymentGateway: PaymentGateway.PAYSTACK,
+          gatewayReference: topupRef,
+          status: DonationStatus.SUCCESSFUL,
+          donorName: 'Community Donors',
+          donorEmail: null,
+          message: 'Additional aggregated donations from the original campaign.',
+          visibility: DonorVisibility.ANONYMOUS,
+          createdAt: new Date('2026-03-01'),
+          updatedAt: new Date('2026-06-01'),
+        },
+      });
+      console.log('  ✅ 1000-quran-donation-rally top-up applied (+₦135,000)');
+    }
   }
 
   // ── Dev sample campaign (from dummy campaigner) ────────────────────────────
