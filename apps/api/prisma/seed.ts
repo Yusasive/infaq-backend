@@ -431,7 +431,7 @@ async function main() {
       slug: 'save-kareemah-heart-surgery',
       title: 'Help Save the Life of Our Sister Kareemah',
       tagline:
-        'Kareemah Opeyemi Abubakar has been diagnosed with Ebstein\'s Anomaly and urgently needs open-heart surgery costing ₦15,000,000. Help save her life.',
+        "Kareemah Opeyemi Abubakar has been diagnosed with Ebstein's Anomaly and urgently needs open-heart surgery costing ₦15,000,000. Help save her life.",
       causeType: CauseType.HEALTH,
       givingType: GivingType.SADAQAH,
       recipientType: RecipientType.INDIVIDUAL,
@@ -655,7 +655,9 @@ async function main() {
   });
   if (quranCampaign) {
     const topupRef = 'SEED_TOPUP_QURAN_001';
-    const existingTopup = await prisma.donation.findUnique({ where: { gatewayReference: topupRef } });
+    const existingTopup = await prisma.donation.findUnique({
+      where: { gatewayReference: topupRef },
+    });
     if (!existingTopup) {
       await prisma.donation.create({
         data: {
