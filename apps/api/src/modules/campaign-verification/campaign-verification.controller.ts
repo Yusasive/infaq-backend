@@ -1,5 +1,5 @@
 import { Controller, Get, Post, Body, Param, UseGuards, Query } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
 
 import { CampaignVerificationService } from './campaign-verification.service';
 import { ApproveDto, RejectDto } from './dto/review.dto';
@@ -20,6 +20,8 @@ export class CampaignVerificationController {
 
   @Get('campaigns/review-queue')
   @ApiOperation({ summary: 'Get campaigns awaiting review (oldest first)' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiOkResponse({
     schema: {
       example: {

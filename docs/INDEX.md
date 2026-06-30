@@ -30,6 +30,8 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | [admin.md](./admin.md)                                 | Admin dashboard, campaign management, exports |
 | [campaign-verification.md](./campaign-verification.md) | Review queue, approve/reject campaigns        |
 | [kyc.md](./kyc.md)                                     | KYC tier system, submission, admin review     |
+| [tickets.md](./tickets.md)                             | Support tickets & refund requests             |
+| [contact.md](./contact.md)                             | Contact us form, admin inbox & reply          |
 
 ---
 

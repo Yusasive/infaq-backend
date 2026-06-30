@@ -34,12 +34,6 @@ export class SubmitKycDto {
   @IsString()
   @Matches(/^\d{11}$/, { message: 'NIN must be exactly 11 digits' })
   nin?: string;
-
-  @ApiPropertyOptional({ description: 'Bank Verification Number (BVN) — 11 digits' })
-  @IsOptional()
-  @IsString()
-  @Matches(/^\d{11}$/, { message: 'BVN must be exactly 11 digits' })
-  bvn?: string;
 }
 
 export class DeclineKycDto {

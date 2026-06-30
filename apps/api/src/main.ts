@@ -115,7 +115,10 @@ async function bootstrap() {
       .addTag('Withdrawals', 'Withdrawal management')
       .addTag('Notifications', 'In-app notification management')
       .addTag('Admin', 'Admin operations')
+      .addTag('KYC', 'KYC identity verification')
       .addTag('Uploads', 'File upload management')
+      .addTag('Tickets', 'Support tickets & refund requests')
+      .addTag('Contact', 'Contact us form')
       .build();
 
     const document = SwaggerModule.createDocument(app, config);

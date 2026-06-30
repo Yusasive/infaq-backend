@@ -191,7 +191,13 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Throttle({ auth: { limit: 3, ttl: 60000 } })
   @ApiOperation({ summary: 'Resend email verification link' })
-  @ApiBody({ schema: { example: { email: 'user@example.com' } } })
+  @ApiBody({
+    schema: {
+      example: { email: 'user@example.com' },
+      properties: { email: { type: 'string', format: 'email' } },
+      required: ['email'],
+    },
+  })
   @ApiOkResponse({ schema: { example: { success: true, message: 'Verification email sent.' } } })
   resendVerification(@Body('email') email: string) {
     if (!email) {
@@ -282,6 +288,16 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Change password (invalidates all sessions)' })
+  @ApiBody({
+    schema: {
+      example: { currentPassword: 'OldPass123!', newPassword: 'NewPass456!' },
+      properties: {
+        currentPassword: { type: 'string' },
+        newPassword: { type: 'string' },
+      },
+      required: ['currentPassword', 'newPassword'],
+    },
+  })
   @ApiOkResponse({
     schema: {
       example: { success: true, message: 'Password changed. All sessions have been invalidated.' },
