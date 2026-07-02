@@ -1,4 +1,4 @@
-import { IsString, IsOptional, MinLength, IsInt } from 'class-validator';
+import { IsString, IsOptional, MinLength, IsInt, IsArray, ValidateNested } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { CreateCampaignDto } from '../../campaigns/dto/create-campaign.dto';
@@ -54,4 +54,31 @@ export class RaisedAdjustmentDto {
   @IsString()
   @MinLength(10)
   reason: string;
+}
+
+export class HistoricalImportItemDto {
+  @ApiProperty({
+    description: 'Paystack transaction reference (e.g. T610579284127444)',
+    example: 'T610579284127444',
+  })
+  @IsString()
+  reference: string;
+
+  @ApiProperty({
+    description: 'Campaign ID to associate this donation with',
+    example: 'cmxyz1234abcd',
+  })
+  @IsString()
+  campaignId: string;
+}
+
+export class HistoricalImportDto {
+  @ApiProperty({
+    type: [HistoricalImportItemDto],
+    description: 'Array of Paystack reference → campaign ID mappings',
+  })
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => HistoricalImportItemDto)
+  mappings: HistoricalImportItemDto[];
 }

@@ -105,7 +105,7 @@ describe('AdminService.adjustRaisedAmount', () => {
 
       expect(capturedData.paymentGateway).toBe(PaymentGateway.MANUAL);
       expect(capturedData.status).toBe(DonationStatus.SUCCESSFUL);
-      expect(capturedData.visibility).toBe(DonorVisibility.ANONYMOUS);
+      expect(capturedData.visibility).toBe(DonorVisibility.PUBLIC_ALL);
     });
 
     it('stores the reason as the donation message for audit trail', async () => {
