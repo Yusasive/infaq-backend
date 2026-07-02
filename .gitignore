@@ -29,6 +29,11 @@ Thumbs.db
 .vscode/settings.json
 .idea/
 
+# Claude Code
+# settings.json is intentionally tracked — shared project config (allowed tools, MCP servers, etc.)
+.claude/settings.local.json
+.claude/worktrees/
+
 # Test coverage
 coverage/
 

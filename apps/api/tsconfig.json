@@ -8,8 +8,7 @@
     "paths": {
       "@infaq/types": ["../../packages/types/dist"],
       "@infaq/validators": ["../../packages/validators/src"],
-      "@infaq/config": ["../../packages/config/src"],
-      "@prisma/client": ["../../node_modules/.prisma/client"]
+      "@infaq/config": ["../../packages/config/src"]
     }
   },
   "include": ["src/**/*"],
