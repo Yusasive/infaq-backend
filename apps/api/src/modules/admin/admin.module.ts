@@ -8,6 +8,7 @@ import { CampaignVerificationModule } from '../campaign-verification/campaign-ve
 import { CampaignsModule } from '../campaigns/campaigns.module';
 import { AuthModule } from '../auth/auth.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { PaymentsModule } from '../payments/payments.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     CampaignsModule,
     AuthModule,
     NotificationsModule,
+    PaymentsModule,
   ],
   controllers: [AdminController],
   providers: [AdminService, PrismaService, RedisService],

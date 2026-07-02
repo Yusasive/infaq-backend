@@ -392,4 +392,36 @@ export class AdminController {
       .resetAdminMfa(userId, user.role)
       .then(() => ({ message: 'MFA has been reset. User must re-enrol.' }));
   }
+
+  // ── Paystack reconciliation ───────────────────────────────────────────────
+
+  @Post('reconcile/donations')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Reconcile Paystack transactions against the Donation table (SUPER_ADMIN only)',
+    description:
+      'Fetches every successful Paystack transaction and syncs missing or PENDING donations. ' +
+      'Pass ?dryRun=true to preview what would change without writing to the database.',
+  })
+  @ApiQuery({ name: 'dryRun', required: false, type: Boolean })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          dryRun: false,
+          total: 210,
+          alreadySynced: 185,
+          pendingFixed: 10,
+          newCreated: 13,
+          skipped: 2,
+          skippedReferences: ['ref_abc', 'ref_xyz'],
+        },
+      },
+    },
+  })
+  reconcileDonations(@Query('dryRun') dryRun?: string) {
+    return this.adminService.reconcilePaystackDonations(dryRun === 'true');
+  }
 }
