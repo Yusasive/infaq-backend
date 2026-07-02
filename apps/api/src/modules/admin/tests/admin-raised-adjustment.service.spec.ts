@@ -69,6 +69,7 @@ describe('AdminService.adjustRaisedAmount', () => {
       mockDeep<AuthService>(),
       mockDeep<NotificationsService>(),
       mockDeep<ConfigService>(),
+      mockDeep<any>(), // PaystackService — not used by this test suite
     );
   });
 

@@ -19,6 +19,8 @@ import { sanitizeHtml } from '../../common/utils/sanitize.util';
 import { generateSecureToken } from '../../common/utils/crypto.util';
 import { EmailJobType, UserRole } from '@infaq/types';
 import { InviteAdminDto } from './dto/invite-admin.dto';
+import { PaystackService } from '../payments/paystack.service';
+import { calculateNetAmount } from '../../common/utils/money.util';
 
 @Injectable()
 export class AdminService {
@@ -31,6 +33,7 @@ export class AdminService {
     private readonly authService: AuthService,
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
+    private readonly paystack: PaystackService,
   ) {}
 
   // ── Dashboard Stats ────────────────────────────────────────────────────────
@@ -444,5 +447,135 @@ export class AdminService {
       role: user.role,
       createdAt: user.createdAt,
     };
+  }
+
+  // ── Paystack donation reconciliation ──────────────────────────────────────
+  //
+  // Fetches every successful Paystack transaction and reconciles it against the
+  // Donation table. Handles two cases:
+  //   1. PENDING record exists  → mark SUCCESSFUL (missed webhook / verify)
+  //   2. No record at all       → create SUCCESSFUL record from Paystack metadata
+  //      (campaignId + donationId are stored in transaction metadata at init time)
+  //
+  // Safe to run multiple times — fully idempotent.
+
+  async reconcilePaystackDonations(dryRun = false) {
+    const stats = { alreadySynced: 0, pendingFixed: 0, newCreated: 0, skipped: 0, total: 0 };
+    const skippedRefs: string[] = [];
+
+    let page = 1;
+    let pageCount = 1;
+
+    while (page <= pageCount) {
+      const { data: txns, meta } = await this.paystack.listTransactions({
+        status: 'success',
+        perPage: 100,
+        page,
+      });
+      pageCount = meta.pageCount;
+      stats.total += txns.length;
+
+      for (const txn of txns) {
+        const existing = await this.prisma.donation.findUnique({
+          where: { gatewayReference: txn.reference },
+        });
+
+        if (existing) {
+          if (existing.status === DonationStatus.SUCCESSFUL) {
+            stats.alreadySynced++;
+            continue;
+          }
+          // PENDING or FAILED — payment did succeed on Paystack's side
+          this.logger.log(`Reconcile: fixing ${existing.status} → SUCCESSFUL (${txn.reference})`);
+          if (!dryRun) {
+            await this.prisma.donation.update({
+              where: { gatewayReference: txn.reference },
+              data: { status: DonationStatus.SUCCESSFUL },
+            });
+            await this.redis.delPattern(`campaign:stats:${existing.campaignId}`);
+            await this.redis.del('platform:stats');
+          }
+          stats.pendingFixed++;
+          continue;
+        }
+
+        // No record in our DB — reconstruct from Paystack metadata
+        const meta = txn.metadata as { campaignId?: string; coverFee?: boolean };
+        const campaignId = meta?.campaignId;
+
+        if (!campaignId) {
+          this.logger.warn(`Reconcile: no campaignId in metadata for ${txn.reference} — skipping`);
+          skippedRefs.push(txn.reference);
+          stats.skipped++;
+          continue;
+        }
+
+        const campaign = await this.prisma.campaign.findUnique({
+          where: { id: campaignId },
+          select: { id: true },
+        });
+
+        if (!campaign) {
+          this.logger.warn(
+            `Reconcile: campaign ${campaignId} not found for ${txn.reference} — skipping`,
+          );
+          skippedRefs.push(txn.reference);
+          stats.skipped++;
+          continue;
+        }
+
+        const donor = await this.prisma.user.findUnique({
+          where: { email: txn.customer.email },
+          select: { id: true },
+        });
+
+        const coverFee = meta?.coverFee ?? false;
+        const chargedKobo = BigInt(txn.amount);
+        const {
+          netAmountKobo,
+          feeCoveredKobo,
+          totalChargedKobo: _,
+        } = coverFee
+          ? calculateNetAmount(chargedKobo - this.paystackFee(chargedKobo), true)
+          : calculateNetAmount(chargedKobo, false);
+
+        this.logger.log(
+          `Reconcile: creating Donation for ${txn.reference} (campaign: ${campaignId})`,
+        );
+        if (!dryRun) {
+          await this.prisma.donation.create({
+            data: {
+              campaignId: campaign.id,
+              donorId: donor?.id ?? null,
+              amountKobo: chargedKobo,
+              currency: txn.currency || 'NGN',
+              feeCoveredKobo,
+              netAmountKobo,
+              paymentGateway: 'PAYSTACK',
+              gatewayReference: txn.reference,
+              status: DonationStatus.SUCCESSFUL,
+              donorEmail: txn.customer.email,
+              createdAt: new Date(txn.createdAt),
+            },
+          });
+          await this.redis.delPattern(`campaign:stats:${campaignId}`);
+          await this.redis.del('platform:stats');
+        }
+        stats.newCreated++;
+      }
+
+      page++;
+    }
+
+    this.logger.log(`Reconcile complete — ${JSON.stringify(stats)}`);
+    return { ...stats, dryRun, skippedReferences: skippedRefs };
+  }
+
+  private paystackFee(totalChargedKobo: bigint): bigint {
+    // Reverse: totalCharged = amount + fee = amount + (amount * 0.015 + 10000) capped at 20000
+    // Approximation for reconstruct: fee = total - (total / 1.015) capped at 20000 kobo
+    const cap = 200000n;
+    const approxFee = totalChargedKobo - (totalChargedKobo * 1000n) / 1015n;
+    return approxFee > cap ? cap : approxFee;
   }
 }
