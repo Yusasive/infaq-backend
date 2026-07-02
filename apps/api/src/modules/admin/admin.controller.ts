@@ -20,6 +20,7 @@ import {
   ApiCreatedResponse,
   ApiProduces,
   ApiQuery,
+  ApiBody,
 } from '@nestjs/swagger';
 import { Response } from 'express';
 import { CampaignStatus } from '@prisma/client';
@@ -32,6 +33,7 @@ import {
   AdminCreateCampaignDto,
   RejectUpdateDto,
   RaisedAdjustmentDto,
+  HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
@@ -204,6 +206,7 @@ export class AdminController {
     description:
       'Creates a MANUAL donation record that adjusts the total raised. Use a positive amountNaira to add (e.g. offline bank transfer received) or a negative value to subtract (e.g. refund or correction). All adjustments are logged with the reason.',
   })
+  @ApiBody({ type: RaisedAdjustmentDto })
   @ApiCreatedResponse({
     schema: {
       example: {
@@ -224,6 +227,53 @@ export class AdminController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.adminService.adjustRaisedAmount(id, dto.amountNaira, dto.reason, user.sub);
+  }
+
+  @Get('campaigns/:id/donations')
+  @ApiOperation({ summary: 'List all successful donations for a campaign (admin view)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_example',
+            donorName: 'Yusuf Abdullahi (Admin)',
+            donorEmail: null,
+            amountKobo: '16915360000',
+            paymentGateway: 'MANUAL',
+            gatewayReference: 'ADMIN_ADJ_1751234567890_abc123',
+            message: 'Offline bank transfer received',
+            visibility: 'PUBLIC_ALL',
+            createdAt: '2026-07-02T10:00:00.000Z',
+          },
+        ],
+      },
+    },
+  })
+  getCampaignDonations(@Param('id') id: string) {
+    return this.adminService.getCampaignDonations(id);
+  }
+
+  @Delete('donations/:donationId')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Delete a MANUAL adjustment donation record (SUPER_ADMIN only)',
+    description:
+      'Permanently deletes a MANUAL-gateway donation (ADMIN_ADJ or SEED_HISTORICAL). ' +
+      'Real Paystack donations are rejected with 400. Use this to remove erroneous adjustments.',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { deleted: true, donationId: 'cuid_example', gatewayReference: 'ADMIN_ADJ_...' },
+      },
+    },
+  })
+  deleteManualDonation(@Param('donationId') donationId: string) {
+    return this.adminService.deleteManualDonation(donationId);
   }
 
   @Post('campaigns/:id/pause')
@@ -423,5 +473,42 @@ export class AdminController {
   })
   reconcileDonations(@Query('dryRun') dryRun?: string) {
     return this.adminService.reconcilePaystackDonations(dryRun === 'true');
+  }
+
+  @Post('reconcile/donations/historical-import')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary:
+      'Import pre-backend Paystack donations with manual campaign mapping (SUPER_ADMIN only)',
+    description:
+      'For Paystack transactions that have no campaignId in metadata (paid before the backend existed), ' +
+      'provide a manual reference → campaignId mapping. Each reference is verified against Paystack to get ' +
+      'the real amount and donor email. SEED_HISTORICAL bulk records for the affected campaigns are removed ' +
+      'and replaced with individual donation records. Pass ?dryRun=true to preview without writing.',
+  })
+  @ApiQuery({ name: 'dryRun', required: false, type: Boolean })
+  @ApiBody({ type: HistoricalImportDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          dryRun: true,
+          total: 103,
+          willImport: 100,
+          alreadyExists: 0,
+          campaignNotFound: 2,
+          paystackFetchFailed: 1,
+          seedRecordsToRemove: [
+            { reference: 'SEED_HISTORICAL_001', amountKobo: '50000000', campaignId: 'cmxyz...' },
+          ],
+          affectedCampaigns: ['cmxyz...'],
+        },
+      },
+    },
+  })
+  importHistoricalDonations(@Body() dto: HistoricalImportDto, @Query('dryRun') dryRun?: string) {
+    return this.adminService.importHistoricalDonations(dto.mappings, dryRun === 'true');
   }
 }

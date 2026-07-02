@@ -20,6 +20,7 @@ interface PaystackVerifyResponse {
   customer: { email: string; customerCode?: string };
   subscriptionCode?: string;
   authorizationCode?: string;
+  paidAt?: string;
 }
 
 interface PaystackPlanResponse {
@@ -143,6 +144,7 @@ export class PaystackService {
       authorization?: { authorization_code?: string };
       subscription?: { subscription_code: string };
       subscription_code?: string;
+      paid_at?: string;
     }>('GET', `/transaction/verify/${reference}`);
 
     return {
@@ -159,6 +161,7 @@ export class PaystackService {
       },
       authorizationCode: data.authorization?.authorization_code,
       subscriptionCode: data.subscription?.subscription_code ?? data.subscription_code,
+      paidAt: data.paid_at,
     };
   }
 

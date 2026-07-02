@@ -17,6 +17,7 @@ import {
   ApiOkResponse,
   ApiCreatedResponse,
   ApiQuery,
+  ApiBody,
 } from '@nestjs/swagger';
 import { TicketCategory, TicketStatus } from '@prisma/client';
 
@@ -41,6 +42,7 @@ export class TicketsController {
   @Post()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Raise a support ticket (e.g. refund request)' })
+  @ApiBody({ type: CreateTicketDto })
   @ApiCreatedResponse({
     schema: {
       example: {
@@ -206,6 +208,7 @@ export class AdminTicketsController {
   @Patch(':id/resolve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Resolve a ticket with a resolution note' })
+  @ApiBody({ type: ResolveTicketDto })
   @ApiOkResponse({
     schema: { example: { success: true, data: { id: 'cuid_example', status: 'RESOLVED' } } },
   })

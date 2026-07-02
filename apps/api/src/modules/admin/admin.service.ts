@@ -105,6 +105,58 @@ export class AdminService {
     return this.verificationService.approve(campaignId, adminId, 'Admin-direct publish');
   }
 
+  // ── Campaign donations list ───────────────────────────────────────────────
+
+  async getCampaignDonations(campaignId: string) {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId, deletedAt: null },
+      select: { id: true, slug: true },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const donations = await this.prisma.donation.findMany({
+      where: { campaignId, status: DonationStatus.SUCCESSFUL },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        donorName: true,
+        donorEmail: true,
+        amountKobo: true,
+        paymentGateway: true,
+        gatewayReference: true,
+        message: true,
+        visibility: true,
+        createdAt: true,
+      },
+    });
+
+    return donations.map((d) => ({
+      ...d,
+      amountKobo: d.amountKobo.toString(),
+    }));
+  }
+
+  async deleteManualDonation(donationId: string) {
+    const donation = await this.prisma.donation.findUnique({ where: { id: donationId } });
+    if (!donation) throw new NotFoundException('Donation not found');
+
+    if (donation.paymentGateway !== PaymentGateway.MANUAL) {
+      throw new BadRequestException(
+        'Only MANUAL adjustment records can be deleted. Real Paystack donations must not be removed.',
+      );
+    }
+
+    await this.prisma.donation.delete({ where: { id: donationId } });
+
+    await this.redis.delPattern(`campaign:stats:${donation.campaignId}`);
+    await this.redis.del('platform:stats');
+    await this.redis.del('admin:dashboard:stats');
+
+    this.logger.log(`Manual donation ${donationId} deleted (ref: ${donation.gatewayReference})`);
+
+    return { deleted: true, donationId, gatewayReference: donation.gatewayReference };
+  }
+
   // ── Donor CSV export ───────────────────────────────────────────────────────
 
   async exportDonorsCSV(campaignId: string): Promise<string> {
@@ -352,10 +404,16 @@ export class AdminService {
   ) {
     if (amountNaira === 0) throw new BadRequestException('Adjustment amount must not be zero');
 
-    const campaign = await this.prisma.campaign.findUnique({
-      where: { id: campaignId, deletedAt: null },
-    });
+    const [campaign, actor] = await Promise.all([
+      this.prisma.campaign.findUnique({ where: { id: campaignId, deletedAt: null } }),
+      this.prisma.user.findUnique({
+        where: { id: actorId },
+        select: { firstName: true, lastName: true },
+      }),
+    ]);
     if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const adminName = actor ? `${actor.firstName} ${actor.lastName} (Admin)` : 'Admin Adjustment';
 
     const amountKobo = BigInt(Math.round(amountNaira * 100));
 
@@ -370,10 +428,10 @@ export class AdminService {
         paymentGateway: PaymentGateway.MANUAL,
         gatewayReference: `ADMIN_ADJ_${Date.now()}_${campaign.id.slice(-6)}`,
         status: DonationStatus.SUCCESSFUL,
-        donorName: 'Admin Adjustment',
+        donorName: adminName,
         donorEmail: null,
         message: reason,
-        visibility: DonorVisibility.ANONYMOUS,
+        visibility: DonorVisibility.PUBLIC_ALL,
       },
     });
 
@@ -569,6 +627,149 @@ export class AdminService {
 
     this.logger.log(`Reconcile complete — ${JSON.stringify(stats)}`);
     return { ...stats, dryRun, skippedReferences: skippedRefs };
+  }
+
+  async importHistoricalDonations(
+    mappings: { reference: string; campaignId: string }[],
+    dryRun = false,
+  ) {
+    const stats = {
+      total: mappings.length,
+      willImport: 0,
+      alreadyExists: 0,
+      campaignNotFound: 0,
+      paystackFetchFailed: 0,
+    };
+
+    type DonationData = {
+      campaignId: string;
+      donorId: string | null;
+      amountKobo: bigint;
+      currency: string;
+      feeCoveredKobo: bigint;
+      netAmountKobo: bigint;
+      gatewayReference: string;
+      donorEmail: string;
+      paidAt: Date;
+    };
+
+    const toCreate: DonationData[] = [];
+
+    for (const { reference, campaignId } of mappings) {
+      const existing = await this.prisma.donation.findUnique({
+        where: { gatewayReference: reference },
+      });
+      if (existing) {
+        stats.alreadyExists++;
+        continue;
+      }
+
+      const campaign = await this.prisma.campaign.findUnique({
+        where: { id: campaignId },
+        select: { id: true },
+      });
+      if (!campaign) {
+        this.logger.warn(`Historical import: campaign ${campaignId} not found for ${reference}`);
+        stats.campaignNotFound++;
+        continue;
+      }
+
+      let txn: Awaited<ReturnType<typeof this.paystack.verifyTransaction>>;
+      try {
+        txn = await this.paystack.verifyTransaction(reference);
+      } catch (err: unknown) {
+        this.logger.error(
+          `Historical import: could not verify ${reference}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        stats.paystackFetchFailed++;
+        continue;
+      }
+
+      if (txn.status !== 'success') {
+        this.logger.warn(`Historical import: ${reference} status is '${txn.status}' — skipping`);
+        stats.paystackFetchFailed++;
+        continue;
+      }
+
+      const donor = await this.prisma.user.findUnique({
+        where: { email: txn.customer.email },
+        select: { id: true },
+      });
+
+      const chargedKobo = BigInt(txn.amount);
+      const fee = this.paystackFee(chargedKobo);
+      const netAmountKobo = chargedKobo - fee;
+
+      toCreate.push({
+        campaignId,
+        donorId: donor?.id ?? null,
+        amountKobo: chargedKobo,
+        currency: txn.currency || 'NGN',
+        feeCoveredKobo: 0n,
+        netAmountKobo,
+        gatewayReference: reference,
+        donorEmail: txn.customer.email,
+        paidAt: txn.paidAt ? new Date(txn.paidAt) : new Date(),
+      });
+      stats.willImport++;
+    }
+
+    // Find SEED_HISTORICAL bulk records for all campaigns being imported into
+    const affectedCampaignIds = [...new Set(toCreate.map((d) => d.campaignId))];
+    const seedRecords = await this.prisma.donation.findMany({
+      where: {
+        campaignId: { in: affectedCampaignIds },
+        gatewayReference: { startsWith: 'SEED_HISTORICAL' },
+      },
+      select: { id: true, campaignId: true, amountKobo: true, gatewayReference: true },
+    });
+
+    if (!dryRun && toCreate.length > 0) {
+      await this.prisma.$transaction(async (tx) => {
+        if (seedRecords.length > 0) {
+          await tx.donation.deleteMany({ where: { id: { in: seedRecords.map((s) => s.id) } } });
+        }
+        for (const d of toCreate) {
+          await tx.donation.create({
+            data: {
+              campaignId: d.campaignId,
+              donorId: d.donorId,
+              amountKobo: d.amountKobo,
+              currency: d.currency,
+              feeCoveredKobo: d.feeCoveredKobo,
+              netAmountKobo: d.netAmountKobo,
+              paymentGateway: PaymentGateway.PAYSTACK,
+              gatewayReference: d.gatewayReference,
+              status: DonationStatus.SUCCESSFUL,
+              donorEmail: d.donorEmail,
+              visibility: DonorVisibility.PUBLIC_ALL,
+              createdAt: d.paidAt,
+            },
+          });
+        }
+      });
+
+      for (const campaignId of affectedCampaignIds) {
+        await this.redis.delPattern(`campaign:stats:${campaignId}`);
+      }
+      await this.redis.del('platform:stats');
+      await this.redis.del('admin:dashboard:stats');
+    }
+
+    this.logger.log(
+      `Historical donation import ${dryRun ? '(dry run)' : ''}: ${JSON.stringify(stats)}`,
+    );
+
+    return {
+      dryRun,
+      ...stats,
+      seedRecordsToRemove: seedRecords.map((s) => ({
+        reference: s.gatewayReference,
+        amountKobo: s.amountKobo.toString(),
+        campaignId: s.campaignId,
+      })),
+      affectedCampaigns: affectedCampaignIds,
+    };
   }
 
   private paystackFee(totalChargedKobo: bigint): bigint {

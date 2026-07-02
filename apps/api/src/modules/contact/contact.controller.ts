@@ -16,6 +16,7 @@ import {
   ApiCreatedResponse,
   ApiBearerAuth,
   ApiQuery,
+  ApiBody,
 } from '@nestjs/swagger';
 import { ContactMessageStatus } from '@prisma/client';
 import { Throttle } from '@nestjs/throttler';
@@ -43,6 +44,7 @@ export class ContactController {
   @HttpCode(HttpStatus.CREATED)
   @Throttle({ default: { limit: 3, ttl: 300000 } })
   @ApiOperation({ summary: 'Submit a contact us message' })
+  @ApiBody({ type: CreateContactDto })
   @ApiCreatedResponse({
     schema: {
       example: {
@@ -141,6 +143,7 @@ export class AdminContactController {
   @Post(':id/reply')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reply to a contact message — sends email to sender + marks REPLIED' })
+  @ApiBody({ type: ReplyContactDto })
   @ApiOkResponse({
     schema: {
       example: {
