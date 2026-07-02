@@ -122,7 +122,8 @@ async function ensureCampaign(
         slug,
         title: label,
         tagline: '[Recovered from Paystack — update details]',
-        story: '[This campaign was recovered from historical Paystack transactions. Please update the campaign details.]',
+        story:
+          '[This campaign was recovered from historical Paystack transactions. Please update the campaign details.]',
         status: CampaignStatus.ARCHIVED,
         causeType: 'OTHER',
         givingType: 'INFAQ',
@@ -145,7 +146,10 @@ async function ensureCampaign(
 
 async function main() {
   if (dryRun) console.log('\n⚠️  DRY RUN — no writes will be made\n');
-  if (restoreCampaigns) console.log('🏗️  --restore-campaigns enabled — missing campaigns will be recreated as ARCHIVED\n');
+  if (restoreCampaigns)
+    console.log(
+      '🏗️  --restore-campaigns enabled — missing campaigns will be recreated as ARCHIVED\n',
+    );
 
   // Find the SUPER_ADMIN to use as campaign owner when restoring
   let superAdminId = '';
@@ -164,7 +168,14 @@ async function main() {
 
   console.log('🔍  Fetching successful Paystack transactions…\n');
 
-  const stats = { total: 0, alreadySynced: 0, pendingFixed: 0, newCreated: 0, skipped: 0, campaignsRestored: 0 };
+  const stats = {
+    total: 0,
+    alreadySynced: 0,
+    pendingFixed: 0,
+    newCreated: 0,
+    skipped: 0,
+    campaignsRestored: 0,
+  };
   const skippedRefs: string[] = [];
 
   let page = 1;
@@ -243,9 +254,9 @@ async function main() {
 
       console.log(
         `  🆕  Creating Donation  ${txn.reference}` +
-        `  campaign: ${campaignId.slice(0, 12)}…` +
-        `  ₦${(Number(chargedKobo) / 100).toLocaleString()}` +
-        `  ${txn.customer.email}`,
+          `  campaign: ${campaignId.slice(0, 12)}…` +
+          `  ₦${(Number(chargedKobo) / 100).toLocaleString()}` +
+          `  ${txn.customer.email}`,
       );
 
       if (!dryRun) {
@@ -271,7 +282,9 @@ async function main() {
     page++;
   }
 
-  const restored = restoreCampaigns ? `\n  Campaigns restored       : ${stats.campaignsRestored}` : '';
+  const restored = restoreCampaigns
+    ? `\n  Campaigns restored       : ${stats.campaignsRestored}`
+    : '';
   console.log(`
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
   Reconciliation ${dryRun ? '(DRY RUN) ' : ''}complete
