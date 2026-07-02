@@ -80,6 +80,7 @@ enum DonorVisibility {
 
 enum PaymentGateway {
   PAYSTACK
+  MANUAL
 }
 
 enum RecurringFreq {

@@ -31,6 +31,7 @@ import {
   AdminActionNoteDto,
   AdminCreateCampaignDto,
   RejectUpdateDto,
+  RaisedAdjustmentDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
@@ -194,6 +195,35 @@ export class AdminController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.campaignsService.update(id, user.sub, dto);
+  }
+
+  @Post('campaigns/:id/donations/adjustment')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Insert a raised-amount adjustment on a campaign (positive or negative)',
+    description:
+      'Creates a MANUAL donation record that adjusts the total raised. Use a positive amountNaira to add (e.g. offline bank transfer received) or a negative value to subtract (e.g. refund or correction). All adjustments are logged with the reason.',
+  })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          donationId: 'cuid_example',
+          campaignId: 'cuid_example',
+          amountNaira: 50000,
+          amountKobo: '5000000',
+          reason: 'Offline bank transfer received on 2026-07-01',
+        },
+      },
+    },
+  })
+  adjustRaisedAmount(
+    @Param('id') id: string,
+    @Body() dto: RaisedAdjustmentDto,
+    @CurrentUser() user: JwtPayload,
+  ) {
+    return this.adminService.adjustRaisedAmount(id, dto.amountNaira, dto.reason, user.sub);
   }
 
   @Post('campaigns/:id/pause')

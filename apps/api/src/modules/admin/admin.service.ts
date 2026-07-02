@@ -7,7 +7,7 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CampaignStatus } from '@prisma/client';
+import { CampaignStatus, PaymentGateway, DonationStatus, DonorVisibility } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
@@ -119,7 +119,7 @@ export class AdminService {
       'createdAt',
       'reference',
     ];
-    const rows = donations.map((d) => [
+    const rows = donations.map((d: (typeof donations)[number]) => [
       d.id,
       d.visibility === 'ANONYMOUS' ? 'Anonymous' : (d.donorName ?? ''),
       d.visibility === 'ANONYMOUS' ? '' : (d.donorEmail ?? ''),
@@ -129,9 +129,10 @@ export class AdminService {
       d.gatewayReference,
     ]);
 
-    const csv = [headers.join(','), ...rows.map((r) => r.map((v) => `"${v}"`).join(','))].join(
-      '\n',
-    );
+    const csv = [
+      headers.join(','),
+      ...rows.map((r: string[]) => r.map((v: string) => `"${v}"`).join(',')),
+    ].join('\n');
     return csv;
   }
 
@@ -249,14 +250,14 @@ export class AdminService {
 
     if (!optedInDonorIds.length) return;
 
-    const donorIds = [...new Set(optedInDonorIds.map((p) => p.userId))];
+    const donorIds = [...new Set(optedInDonorIds.map((p: { userId: string }) => p.userId))];
     const donors = await this.prisma.user.findMany({
       where: { id: { in: donorIds }, deletedAt: null },
       select: { id: true, email: true, firstName: true },
     });
 
     await this.notifications.enqueueEmailBatch(
-      donors.map((d) => ({
+      donors.map((d: (typeof donors)[number]) => ({
         type: EmailJobType.CAMPAIGN_UPDATE,
         to: d.email,
         payload: {
@@ -336,6 +337,59 @@ export class AdminService {
     ]);
 
     return buildPaginatedResponse(campaigns, total, page, limit);
+  }
+
+  // ── Raised-amount adjustment ──────────────────────────────────────────────
+
+  async adjustRaisedAmount(
+    campaignId: string,
+    amountNaira: number,
+    reason: string,
+    actorId: string,
+  ) {
+    if (amountNaira === 0) throw new BadRequestException('Adjustment amount must not be zero');
+
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const amountKobo = BigInt(Math.round(amountNaira * 100));
+
+    const donation = await this.prisma.donation.create({
+      data: {
+        campaignId: campaign.id,
+        donorId: null,
+        amountKobo,
+        netAmountKobo: amountKobo,
+        feeCoveredKobo: BigInt(0),
+        currency: 'NGN',
+        paymentGateway: PaymentGateway.MANUAL,
+        gatewayReference: `ADMIN_ADJ_${Date.now()}_${campaign.id.slice(-6)}`,
+        status: DonationStatus.SUCCESSFUL,
+        donorName: 'Admin Adjustment',
+        donorEmail: null,
+        message: reason,
+        visibility: DonorVisibility.ANONYMOUS,
+      },
+    });
+
+    // Invalidate campaign cache so the new total is reflected immediately
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:donations:${campaign.id}:*`);
+    await this.redis.del('platform:stats');
+
+    this.logger.log(
+      `Raised adjustment of ${amountNaira >= 0 ? '+' : ''}₦${amountNaira.toLocaleString()} on campaign ${campaign.slug} by admin ${actorId}`,
+    );
+
+    return {
+      donationId: donation.id,
+      campaignId: campaign.id,
+      amountNaira,
+      amountKobo: amountKobo.toString(),
+      reason,
+    };
   }
 
   // ── SUPER_ADMIN: invite a new admin user ──────────────────────────────────
