@@ -7,7 +7,13 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { DonationStatus, CampaignStatus, RecurringFreq, NotificationType } from '@prisma/client';
+import {
+  DonationStatus,
+  CampaignStatus,
+  RecurringFreq,
+  NotificationType,
+  AuditCategory,
+} from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -25,6 +31,9 @@ import {
   DonationHistoryRow,
 } from '../../common/utils/pdf.util';
 import { UpsertNotificationPreferenceDto } from './dto/notification-preference.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
 @Injectable()
 export class DonationsService {
@@ -36,6 +45,7 @@ export class DonationsService {
     private readonly notifications: NotificationsService,
     private readonly paystack: PaystackService,
     private readonly config: ConfigService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Initiate donation ───────────────────────────��─────────────────────────
@@ -635,29 +645,46 @@ export class DonationsService {
     });
   }
 
-  async upsertNotificationPreference(userId: string, dto: UpsertNotificationPreferenceDto) {
+  async upsertNotificationPreference(
+    userId: string,
+    dto: UpsertNotificationPreferenceDto,
+    clientInfo?: ClientInfo,
+  ) {
     const type = dto.type as 'CAMPAIGN_UPDATE' | 'DONATION_RECEIPT';
 
+    let result;
     if (!dto.campaignId) {
       // Prisma compound unique keys don't support null fields; use findFirst + upsert by id
       const existing = await this.prisma.notificationPreference.findFirst({
         where: { userId, campaignId: null, type },
       });
-      if (existing) {
-        return this.prisma.notificationPreference.update({
-          where: { id: existing.id },
-          data: { enabled: dto.enabled },
-        });
-      }
-      return this.prisma.notificationPreference.create({
-        data: { userId, campaignId: null, type, enabled: dto.enabled },
+      result = existing
+        ? await this.prisma.notificationPreference.update({
+            where: { id: existing.id },
+            data: { enabled: dto.enabled },
+          })
+        : await this.prisma.notificationPreference.create({
+            data: { userId, campaignId: null, type, enabled: dto.enabled },
+          });
+    } else {
+      result = await this.prisma.notificationPreference.upsert({
+        where: { userId_campaignId_type: { userId, campaignId: dto.campaignId, type } },
+        create: { userId, campaignId: dto.campaignId, type, enabled: dto.enabled },
+        update: { enabled: dto.enabled },
       });
     }
 
-    return this.prisma.notificationPreference.upsert({
-      where: { userId_campaignId_type: { userId, campaignId: dto.campaignId, type } },
-      create: { userId, campaignId: dto.campaignId, type, enabled: dto.enabled },
-      update: { enabled: dto.enabled },
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.NOTIFICATION,
+      action: AUDIT_ACTIONS.NOTIFICATION_PREFERENCES_UPDATED,
+      targetType: dto.campaignId ? 'Campaign' : undefined,
+      targetId: dto.campaignId ?? undefined,
+      description: `Set ${type} notification preference to ${dto.enabled ? 'enabled' : 'disabled'}${dto.campaignId ? ' for a campaign' : ' (global)'}`,
+      metadata: { type, enabled: dto.enabled, campaignId: dto.campaignId },
+      ...clientInfo,
     });
+
+    return result;
   }
 }

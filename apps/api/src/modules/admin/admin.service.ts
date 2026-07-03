@@ -7,7 +7,13 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { CampaignStatus, PaymentGateway, DonationStatus, DonorVisibility } from '@prisma/client';
+import {
+  CampaignStatus,
+  PaymentGateway,
+  DonationStatus,
+  DonorVisibility,
+  Prisma,
+} from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
@@ -17,10 +23,15 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { sanitizeHtml } from '../../common/utils/sanitize.util';
 import { generateSecureToken } from '../../common/utils/crypto.util';
-import { EmailJobType, UserRole } from '@infaq/types';
+import { EmailJobType, UserRole, JwtPayload } from '@infaq/types';
 import { InviteAdminDto } from './dto/invite-admin.dto';
+import { QueryUsersDto } from './dto/query-users.dto';
 import { PaystackService } from '../payments/paystack.service';
 import { calculateNetAmount } from '../../common/utils/money.util';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { AuditCategory } from '@prisma/client';
 
 @Injectable()
 export class AdminService {
@@ -34,6 +45,7 @@ export class AdminService {
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
     private readonly paystack: PaystackService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Dashboard Stats ────────────────────────────────────────────────────────
@@ -136,7 +148,7 @@ export class AdminService {
     }));
   }
 
-  async deleteManualDonation(donationId: string) {
+  async deleteManualDonation(donationId: string, actor: JwtPayload, clientInfo?: ClientInfo) {
     const donation = await this.prisma.donation.findUnique({ where: { id: donationId } });
     if (!donation) throw new NotFoundException('Donation not found');
 
@@ -153,6 +165,22 @@ export class AdminService {
     await this.redis.del('admin:dashboard:stats');
 
     this.logger.log(`Manual donation ${donationId} deleted (ref: ${donation.gatewayReference})`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.DONATION,
+      action: AUDIT_ACTIONS.DONATION_MANUAL_DELETED,
+      targetType: 'Donation',
+      targetId: donationId,
+      description: `Deleted manual donation record ${donation.gatewayReference} on campaign ${donation.campaignId}`,
+      metadata: {
+        amountKobo: donation.amountKobo.toString(),
+        gatewayReference: donation.gatewayReference,
+      },
+      ...clientInfo,
+    });
 
     return { deleted: true, donationId, gatewayReference: donation.gatewayReference };
   }
@@ -327,20 +355,40 @@ export class AdminService {
 
   // ── SUPER_ADMIN: force-invalidate all sessions for a user ─────────────────
 
-  async invalidateUserSessions(targetUserId: string, actorRole: string): Promise<void> {
-    if (actorRole !== UserRole.SUPER_ADMIN) {
+  async invalidateUserSessions(
+    targetUserId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException('Only SUPER_ADMIN can remotely invalidate sessions');
     }
     const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
     if (!target) throw new NotFoundException('User not found');
 
     await this.authService.invalidateAllUserTokens(targetUserId);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_SESSIONS_INVALIDATED,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `Force-invalidated all sessions for ${target.email}`,
+      ...clientInfo,
+    });
   }
 
   // ── SUPER_ADMIN: reset MFA for an admin who is locked out ────────────────
 
-  async resetAdminMfa(targetUserId: string, actorRole: string): Promise<void> {
-    if (actorRole !== UserRole.SUPER_ADMIN) {
+  async resetAdminMfa(
+    targetUserId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException('Only SUPER_ADMIN can reset admin MFA');
     }
     const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
@@ -355,12 +403,121 @@ export class AdminService {
     });
 
     this.logger.warn(`MFA reset for user ${targetUserId} by SUPER_ADMIN actor`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_MFA_RESET,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `Reset MFA for admin ${target.email}`,
+      ...clientInfo,
+    });
+  }
+
+  // ── User directory (list & detail) ────────────────────────────────────────
+  //
+  // Read-only views for ADMIN + SUPER_ADMIN. Field selection is explicit
+  // (never a Prisma `omit`/spread) so newly added sensitive columns — e.g. a
+  // future MFA backup-code field — don't leak into the response by accident.
+
+  private readonly userListSelect = {
+    id: true,
+    email: true,
+    role: true,
+    firstName: true,
+    lastName: true,
+    phone: true,
+    avatarUrl: true,
+    isCampaigner: true,
+    campaignerTier: true,
+    emailVerified: true,
+    mfaEnabled: true,
+    lastLoginAt: true,
+    createdAt: true,
+    deletedAt: true,
+    _count: { select: { campaignsOwned: true, donations: true } },
+  } satisfies Prisma.UserSelect;
+
+  async listUsers(query: QueryUsersDto) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 20;
+    const { skip, take } = paginate(page, limit);
+
+    const search = query.search?.trim();
+    const where: Prisma.UserWhereInput = {
+      ...(query.includeDeleted ? {} : { deletedAt: null }),
+      ...(query.role && { role: query.role }),
+      ...(query.campaignerTier && { campaignerTier: query.campaignerTier }),
+      ...(typeof query.isCampaigner === 'boolean' && { isCampaigner: query.isCampaigner }),
+      ...(search && {
+        OR: [
+          { email: { contains: search, mode: 'insensitive' } },
+          { firstName: { contains: search, mode: 'insensitive' } },
+          { lastName: { contains: search, mode: 'insensitive' } },
+          { phone: { contains: search, mode: 'insensitive' } },
+        ],
+      }),
+    };
+
+    const [users, total] = await this.prisma.$transaction([
+      this.prisma.user.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        select: this.userListSelect,
+      }),
+      this.prisma.user.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(users, total, page, limit);
+  }
+
+  async getUserById(id: string) {
+    const user = await this.prisma.user.findUnique({
+      where: { id },
+      select: {
+        id: true,
+        email: true,
+        role: true,
+        firstName: true,
+        lastName: true,
+        phone: true,
+        avatarUrl: true,
+        bio: true,
+        dateOfBirth: true,
+        gender: true,
+        country: true,
+        city: true,
+        isCampaigner: true,
+        campaignerTier: true,
+        emailVerified: true,
+        mfaEnabled: true,
+        lastLoginAt: true,
+        createdAt: true,
+        updatedAt: true,
+        deletedAt: true,
+        _count: {
+          select: {
+            campaignsOwned: true,
+            donations: true,
+            kycSubmissions: true,
+            supportTickets: true,
+          },
+        },
+      },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    return user;
   }
 
   // ── Get single campaign by ID (admin view) ────────────────────────────────
 
   async getCampaignById(id: string) {
-    return this.prisma.campaign.findFirstOrThrow({
+    const campaign = await this.prisma.campaign.findFirst({
       where: { id, deletedAt: null },
       include: {
         createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
@@ -369,6 +526,8 @@ export class AdminService {
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
       },
     });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    return campaign;
   }
 
   // ── List all campaigns (admin view) ───────────────────────────────────────
@@ -401,6 +560,7 @@ export class AdminService {
     amountNaira: number,
     reason: string,
     actorId: string,
+    clientInfo?: ClientInfo,
   ) {
     if (amountNaira === 0) throw new BadRequestException('Adjustment amount must not be zero');
 
@@ -408,7 +568,7 @@ export class AdminService {
       this.prisma.campaign.findUnique({ where: { id: campaignId, deletedAt: null } }),
       this.prisma.user.findUnique({
         where: { id: actorId },
-        select: { firstName: true, lastName: true },
+        select: { firstName: true, lastName: true, email: true, role: true },
       }),
     ]);
     if (!campaign) throw new NotFoundException('Campaign not found');
@@ -444,6 +604,19 @@ export class AdminService {
       `Raised adjustment of ${amountNaira >= 0 ? '+' : ''}₦${amountNaira.toLocaleString()} on campaign ${campaign.slug} by admin ${actorId}`,
     );
 
+    await this.auditLogs.log({
+      actorId,
+      actorEmail: actor?.email ?? undefined,
+      actorRole: actor?.role,
+      category: AuditCategory.DONATION,
+      action: AUDIT_ACTIONS.DONATION_MANUAL_ADJUSTMENT,
+      targetType: 'Campaign',
+      targetId: campaign.id,
+      description: `Adjusted raised amount by ${amountNaira >= 0 ? '+' : ''}₦${amountNaira.toLocaleString()} on campaign "${campaign.title}": ${reason}`,
+      metadata: { amountNaira, amountKobo: amountKobo.toString(), reason },
+      ...clientInfo,
+    });
+
     return {
       donationId: donation.id,
       campaignId: campaign.id,
@@ -455,8 +628,8 @@ export class AdminService {
 
   // ── SUPER_ADMIN: invite a new admin user ──────────────────────────────────
 
-  async inviteAdmin(dto: InviteAdminDto, actorRole: string) {
-    if (actorRole !== UserRole.SUPER_ADMIN) {
+  async inviteAdmin(dto: InviteAdminDto, actor: JwtPayload, clientInfo?: ClientInfo) {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException('Only SUPER_ADMIN can invite new admin users');
     }
 
@@ -497,6 +670,18 @@ export class AdminService {
 
     this.logger.log(`Admin invite sent to ${user.email} (role: ${user.role}) by SUPER_ADMIN`);
 
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_INVITE_SENT,
+      targetType: 'User',
+      targetId: user.id,
+      description: `Invited ${user.email} as ${user.role}`,
+      ...clientInfo,
+    });
+
     return {
       id: user.id,
       email: user.email,
@@ -517,7 +702,7 @@ export class AdminService {
   //
   // Safe to run multiple times — fully idempotent.
 
-  async reconcilePaystackDonations(dryRun = false) {
+  async reconcilePaystackDonations(dryRun = false, actor?: JwtPayload, clientInfo?: ClientInfo) {
     const stats = { alreadySynced: 0, pendingFixed: 0, newCreated: 0, skipped: 0, total: 0 };
     const skippedRefs: string[] = [];
 
@@ -626,12 +811,28 @@ export class AdminService {
     }
 
     this.logger.log(`Reconcile complete — ${JSON.stringify(stats)}`);
+
+    if (!dryRun && actor) {
+      await this.auditLogs.log({
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        category: AuditCategory.DONATION,
+        action: AUDIT_ACTIONS.DONATION_RECONCILED,
+        description: `Ran Paystack donation reconciliation: ${stats.pendingFixed} fixed, ${stats.newCreated} created, ${stats.skipped} skipped`,
+        metadata: stats,
+        ...clientInfo,
+      });
+    }
+
     return { ...stats, dryRun, skippedReferences: skippedRefs };
   }
 
   async importHistoricalDonations(
     mappings: { reference: string; campaignId: string }[],
     dryRun = false,
+    actor?: JwtPayload,
+    clientInfo?: ClientInfo,
   ) {
     const stats = {
       total: mappings.length,
@@ -759,6 +960,19 @@ export class AdminService {
     this.logger.log(
       `Historical donation import ${dryRun ? '(dry run)' : ''}: ${JSON.stringify(stats)}`,
     );
+
+    if (!dryRun && actor) {
+      await this.auditLogs.log({
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        category: AuditCategory.DONATION,
+        action: AUDIT_ACTIONS.DONATION_HISTORICAL_IMPORTED,
+        description: `Imported ${stats.willImport} historical Paystack donations`,
+        metadata: stats,
+        ...clientInfo,
+      });
+    }
 
     return {
       dryRun,

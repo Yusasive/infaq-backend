@@ -15,4 +15,8 @@ export const KYC_MONTHLY_WITHDRAWAL_KOBO: Record<string, bigint> = {
   VERIFIED: 1_000_000_000n, // ₦10,000,000
 };
 
+// Default cap on KYC resubmissions before permanent rejection. Overridable via
+// the MAX_KYC_RESUBMISSIONS env var (see KycService.decline) — mirrors how
+// Campaign resubmissions are capped by the MAX_CAMPAIGN_RESUBMISSIONS env var
+// rather than a per-row DB column.
 export const MAX_KYC_RESUBMISSIONS = 3;

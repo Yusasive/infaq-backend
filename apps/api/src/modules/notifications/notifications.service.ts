@@ -1,13 +1,16 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { NotificationPrefType, NotificationType, Prisma } from '@prisma/client';
+import { NotificationPrefType, NotificationType, Prisma, AuditCategory } from '@prisma/client';
 import { EmailJob, EmailJobType } from '@infaq/types';
 
 import { QUEUE_NAMES } from '../queue/queue.module';
 import { PrismaService } from '../../common/services/prisma.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
 const HIGH_PRIORITY = 1;
 const NORMAL_PRIORITY = 5;
@@ -34,6 +37,7 @@ export class NotificationsService {
   constructor(
     @InjectQueue(QUEUE_NAMES.EMAIL) private readonly emailQueue: Queue<EmailJob>,
     private readonly prisma: PrismaService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Email (queue) ─────────────────────────────────────────────────────────
@@ -166,7 +170,11 @@ export class NotificationsService {
     }));
   }
 
-  async upsertPreferences(userId: string, dto: UpdateNotificationPreferencesDto) {
+  async upsertPreferences(
+    userId: string,
+    dto: UpdateNotificationPreferencesDto,
+    clientInfo?: ClientInfo,
+  ) {
     // Prisma compound unique keys don't support null fields in where clauses;
     // use findFirst-then-update/create for global preferences (campaignId = null).
     for (const { type, enabled } of dto.preferences) {
@@ -185,6 +193,15 @@ export class NotificationsService {
         });
       }
     }
+
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.NOTIFICATION,
+      action: AUDIT_ACTIONS.NOTIFICATION_PREFERENCES_UPDATED,
+      description: `Updated notification preferences`,
+      metadata: { preferences: dto.preferences },
+      ...clientInfo,
+    });
 
     return this.getPreferences(userId);
   }

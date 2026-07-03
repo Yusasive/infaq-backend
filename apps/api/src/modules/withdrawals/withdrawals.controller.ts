@@ -30,6 +30,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { UserRole, JwtPayload } from '@infaq/types';
 
 @ApiTags('Withdrawals')
@@ -51,8 +52,12 @@ export class WithdrawalsController {
       },
     },
   })
-  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateWithdrawalDto) {
-    return this.withdrawalsService.create(user.sub, dto);
+  create(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateWithdrawalDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.withdrawalsService.create(user.sub, dto, clientInfo);
   }
 
   @Get()
@@ -97,8 +102,9 @@ export class WithdrawalsController {
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
     @Body() dto: ApproveWithdrawalDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.withdrawalsService.approve(id, user.sub, user.role, dto);
+    return this.withdrawalsService.approve(id, user.sub, user.role, dto, clientInfo);
   }
 
   @Patch(':id/reject')
@@ -115,8 +121,9 @@ export class WithdrawalsController {
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
     @Body() dto: RejectWithdrawalDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.withdrawalsService.reject(id, user.sub, dto);
+    return this.withdrawalsService.reject(id, user.sub, dto, clientInfo);
   }
 
   @Get(':id/audit-log')

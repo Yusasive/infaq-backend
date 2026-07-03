@@ -35,6 +35,7 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload } from '@infaq/types';
 
 @ApiTags('Auth')
@@ -62,8 +63,8 @@ export class AuthController {
       },
     },
   })
-  register(@Body() dto: RegisterDto) {
-    return this.authService.register(dto);
+  register(@Body() dto: RegisterDto, @ClientInfo() clientInfo: ClientInfo) {
+    return this.authService.register(dto, clientInfo);
   }
 
   @Public()
@@ -87,9 +88,12 @@ export class AuthController {
       },
     },
   })
-  login(@Body() dto: LoginDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const ip = (req.headers['x-forwarded-for'] as string) ?? req.ip ?? '';
-    return this.authService.login(dto, ip, res);
+  login(
+    @Body() dto: LoginDto,
+    @ClientInfo() clientInfo: ClientInfo,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.login(dto, clientInfo, res);
   }
 
   @Public()
@@ -111,8 +115,12 @@ export class AuthController {
   @ApiUnauthorizedResponse({
     schema: { example: { statusCode: 401, message: 'Invalid TOTP code' } },
   })
-  verifyMfa(@Body() dto: VerifyMfaDto, @Res({ passthrough: true }) res: Response) {
-    return this.authService.verifyMfa(dto, res);
+  verifyMfa(
+    @Body() dto: VerifyMfaDto,
+    @ClientInfo() clientInfo: ClientInfo,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.authService.verifyMfa(dto, clientInfo, res);
   }
 
   @Public()
@@ -128,12 +136,16 @@ export class AuthController {
       },
     },
   })
-  refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+  refresh(
+    @Req() req: Request,
+    @ClientInfo() clientInfo: ClientInfo,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const token = req.cookies?.['refresh_token'];
     if (!token) {
       throw new UnauthorizedException('No refresh token provided');
     }
-    return this.authService.refreshToken(token, res);
+    return this.authService.refreshToken(token, res, clientInfo);
   }
 
   @Post('logout')
@@ -144,10 +156,11 @@ export class AuthController {
   logout(
     @CurrentUser() user: JwtPayload,
     @Req() req: Request,
+    @ClientInfo() clientInfo: ClientInfo,
     @Res({ passthrough: true }) res: Response,
   ) {
     const refreshToken = req.cookies?.['refresh_token'];
-    return this.authService.logout(user, refreshToken, res);
+    return this.authService.logout(user, refreshToken, res, clientInfo);
   }
 
   @Public()
@@ -160,8 +173,8 @@ export class AuthController {
       example: { success: true, message: 'If that account exists, a reset link has been sent.' },
     },
   })
-  forgotPassword(@Body() dto: ForgotPasswordDto) {
-    return this.authService.forgotPassword(dto);
+  forgotPassword(@Body() dto: ForgotPasswordDto, @ClientInfo() clientInfo: ClientInfo) {
+    return this.authService.forgotPassword(dto, clientInfo);
   }
 
   @Public()
@@ -169,8 +182,8 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reset password using token from email' })
   @ApiOkResponse({ schema: { example: { success: true, message: 'Password reset successful.' } } })
-  resetPassword(@Body() dto: ResetPasswordDto) {
-    return this.authService.resetPassword(dto);
+  resetPassword(@Body() dto: ResetPasswordDto, @ClientInfo() clientInfo: ClientInfo) {
+    return this.authService.resetPassword(dto, clientInfo);
   }
 
   @Public()
@@ -229,8 +242,12 @@ export class AuthController {
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Confirm MFA is working with a TOTP code' })
   @ApiOkResponse({ schema: { example: { success: true, message: 'MFA enabled successfully.' } } })
-  confirmMfa(@CurrentUser() user: JwtPayload, @Body() dto: ConfirmMfaDto) {
-    return this.authService.confirmMfa(user.sub, dto.totpCode);
+  confirmMfa(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: ConfirmMfaDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.authService.confirmMfa(user.sub, dto.totpCode, clientInfo);
   }
 
   @Get('me')
@@ -306,7 +323,13 @@ export class AuthController {
   changePassword(
     @CurrentUser() user: JwtPayload,
     @Body() body: { currentPassword: string; newPassword: string },
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.authService.changePassword(user.sub, body.currentPassword, body.newPassword);
+    return this.authService.changePassword(
+      user.sub,
+      body.currentPassword,
+      body.newPassword,
+      clientInfo,
+    );
   }
 }

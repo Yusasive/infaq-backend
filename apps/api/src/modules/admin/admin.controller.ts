@@ -36,12 +36,14 @@ import {
   HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
+import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { UserRole, JwtPayload } from '@infaq/types';
 
 @ApiTags('Admin')
@@ -102,6 +104,27 @@ export class AdminController {
   }
 
   // ── Campaigns ──────────────────────────────────────────────────────────────
+
+  // NOTE: literal routes like 'campaigns/updates' must be declared before
+  // 'campaigns/:id', otherwise Nest/Express matches ':id' first (id='updates').
+  @Get('campaigns/updates')
+  @ApiOperation({ summary: 'List campaign updates pending admin approval' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [{ id: 'cuid_1', title: 'First batch done!', status: 'PENDING' }],
+          total: 1,
+        },
+      },
+    },
+  })
+  getPendingUpdates(@Query('page') page = 1, @Query('limit') limit = 20) {
+    return this.adminService.getPendingUpdates(Number(page), Number(limit));
+  }
 
   @Get('campaigns/:id')
   @ApiOperation({ summary: 'Get single campaign by ID (admin view)' })
@@ -225,8 +248,15 @@ export class AdminController {
     @Param('id') id: string,
     @Body() dto: RaisedAdjustmentDto,
     @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.adminService.adjustRaisedAmount(id, dto.amountNaira, dto.reason, user.sub);
+    return this.adminService.adjustRaisedAmount(
+      id,
+      dto.amountNaira,
+      dto.reason,
+      user.sub,
+      clientInfo,
+    );
   }
 
   @Get('campaigns/:id/donations')
@@ -272,8 +302,12 @@ export class AdminController {
       },
     },
   })
-  deleteManualDonation(@Param('donationId') donationId: string) {
-    return this.adminService.deleteManualDonation(donationId);
+  deleteManualDonation(
+    @Param('donationId') donationId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.deleteManualDonation(donationId, user, clientInfo);
   }
 
   @Post('campaigns/:id/pause')
@@ -347,25 +381,6 @@ export class AdminController {
 
   // ── Campaign update approval queue ────────────────────────────────────────
 
-  @Get('campaigns/updates')
-  @ApiOperation({ summary: 'List campaign updates pending admin approval' })
-  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
-  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
-  @ApiOkResponse({
-    schema: {
-      example: {
-        success: true,
-        data: {
-          items: [{ id: 'cuid_1', title: 'First batch done!', status: 'PENDING' }],
-          total: 1,
-        },
-      },
-    },
-  })
-  getPendingUpdates(@Query('page') page = 1, @Query('limit') limit = 20) {
-    return this.adminService.getPendingUpdates(Number(page), Number(limit));
-  }
-
   @Patch('campaigns/updates/:updateId/approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -392,6 +407,70 @@ export class AdminController {
     return this.adminService.rejectUpdate(updateId, user.sub, dto.reason);
   }
 
+  // ── User directory (ADMIN + SUPER_ADMIN, read-only) ───────────────────────
+
+  @Get('users')
+  @ApiOperation({
+    summary: 'List users with search, role, and campaigner filters',
+    description:
+      'Search matches email, first name, last name, or phone (case-insensitive, partial match). ' +
+      'Soft-deleted accounts are excluded unless includeDeleted=true.',
+  })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiQuery({ name: 'role', required: false, enum: UserRole })
+  @ApiQuery({ name: 'isCampaigner', required: false, type: Boolean })
+  @ApiQuery({ name: 'includeDeleted', required: false, type: Boolean })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              email: 'donor@infaq.ng',
+              role: 'DONOR',
+              firstName: 'Yusuf',
+              lastName: 'Abdullahi',
+              isCampaigner: false,
+              campaignerTier: 'UNVERIFIED',
+              createdAt: '2026-05-20T12:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      },
+    },
+  })
+  listUsers(@Query() query: QueryUsersDto) {
+    return this.adminService.listUsers(query);
+  }
+
+  @Get('users/:userId')
+  @ApiOperation({ summary: 'Get a single user by ID (admin view)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          email: 'donor@infaq.ng',
+          role: 'DONOR',
+          firstName: 'Yusuf',
+          lastName: 'Abdullahi',
+          isCampaigner: false,
+          campaignerTier: 'UNVERIFIED',
+          createdAt: '2026-05-20T12:00:00.000Z',
+        },
+      },
+    },
+  })
+  getUserById(@Param('userId') userId: string) {
+    return this.adminService.getUserById(userId);
+  }
+
   // ── SUPER_ADMIN: user management ──────────────────────────────────────────
 
   @Post('users/invite')
@@ -413,8 +492,12 @@ export class AdminController {
       },
     },
   })
-  inviteAdmin(@CurrentUser() user: JwtPayload, @Body() dto: InviteAdminDto) {
-    return this.adminService.inviteAdmin(dto, user.role);
+  inviteAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: InviteAdminDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.inviteAdmin(dto, user, clientInfo);
   }
 
   // ── SUPER_ADMIN: session invalidation + MFA reset ─────────────────────────
@@ -426,9 +509,13 @@ export class AdminController {
   @ApiOkResponse({
     schema: { example: { success: true, data: { message: 'Sessions invalidated' } } },
   })
-  invalidateUserSessions(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+  invalidateUserSessions(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
     return this.adminService
-      .invalidateUserSessions(userId, user.role)
+      .invalidateUserSessions(userId, user, clientInfo)
       .then(() => ({ message: 'All sessions for user have been invalidated' }));
   }
 
@@ -437,9 +524,13 @@ export class AdminController {
   @Roles(UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Reset MFA for a locked-out admin (SUPER_ADMIN only)' })
   @ApiOkResponse({ schema: { example: { success: true, data: { message: 'MFA reset' } } } })
-  resetAdminMfa(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+  resetAdminMfa(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
     return this.adminService
-      .resetAdminMfa(userId, user.role)
+      .resetAdminMfa(userId, user, clientInfo)
       .then(() => ({ message: 'MFA has been reset. User must re-enrol.' }));
   }
 
@@ -471,8 +562,12 @@ export class AdminController {
       },
     },
   })
-  reconcileDonations(@Query('dryRun') dryRun?: string) {
-    return this.adminService.reconcilePaystackDonations(dryRun === 'true');
+  reconcileDonations(
+    @Query('dryRun') dryRun: string | undefined,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.reconcilePaystackDonations(dryRun === 'true', user, clientInfo);
   }
 
   @Post('reconcile/donations/historical-import')
@@ -508,7 +603,17 @@ export class AdminController {
       },
     },
   })
-  importHistoricalDonations(@Body() dto: HistoricalImportDto, @Query('dryRun') dryRun?: string) {
-    return this.adminService.importHistoricalDonations(dto.mappings, dryRun === 'true');
+  importHistoricalDonations(
+    @Body() dto: HistoricalImportDto,
+    @Query('dryRun') dryRun: string | undefined,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.importHistoricalDonations(
+      dto.mappings,
+      dryRun === 'true',
+      user,
+      clientInfo,
+    );
   }
 }

@@ -28,6 +28,7 @@ import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload, UserRole } from '@infaq/types';
 
 // ── User routes ───────────────────────────────────────────────────────────────
@@ -57,8 +58,12 @@ export class TicketsController {
       },
     },
   })
-  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateTicketDto) {
-    return this.ticketsService.create(user.sub, dto);
+  create(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateTicketDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.ticketsService.create(user.sub, dto, clientInfo);
   }
 
   @Get('my')
@@ -201,8 +206,12 @@ export class AdminTicketsController {
   @ApiOkResponse({
     schema: { example: { success: true, data: { id: 'cuid_example', status: 'IN_REVIEW' } } },
   })
-  markInReview(@Param('id') id: string, @CurrentUser() admin: JwtPayload) {
-    return this.ticketsService.markInReview(id, admin.sub);
+  markInReview(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.ticketsService.markInReview(id, admin.sub, clientInfo);
   }
 
   @Patch(':id/resolve')
@@ -216,8 +225,9 @@ export class AdminTicketsController {
     @Param('id') id: string,
     @CurrentUser() admin: JwtPayload,
     @Body() dto: ResolveTicketDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.ticketsService.resolve(id, admin.sub, dto);
+    return this.ticketsService.resolve(id, admin.sub, dto, clientInfo);
   }
 
   @Patch(':id/close')
@@ -226,7 +236,11 @@ export class AdminTicketsController {
   @ApiOkResponse({
     schema: { example: { success: true, data: { id: 'cuid_example', status: 'CLOSED' } } },
   })
-  close(@Param('id') id: string, @CurrentUser() admin: JwtPayload) {
-    return this.ticketsService.close(id, admin.sub);
+  close(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.ticketsService.close(id, admin.sub, clientInfo);
   }
 }
