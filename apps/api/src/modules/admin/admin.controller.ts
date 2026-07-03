@@ -19,6 +19,8 @@ import {
   ApiOkResponse,
   ApiCreatedResponse,
   ApiProduces,
+  ApiQuery,
+  ApiBody,
 } from '@nestjs/swagger';
 import { Response } from 'express';
 import { CampaignStatus } from '@prisma/client';
@@ -30,19 +32,24 @@ import {
   AdminActionNoteDto,
   AdminCreateCampaignDto,
   RejectUpdateDto,
+  RaisedAdjustmentDto,
+  HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
+import { QueryUsersDto } from './dto/query-users.dto';
+import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { UserRole, JwtPayload } from '@infaq/types';
 
 @ApiTags('Admin')
 @Controller('admin')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminController {
@@ -99,6 +106,27 @@ export class AdminController {
 
   // ── Campaigns ──────────────────────────────────────────────────────────────
 
+  // NOTE: literal routes like 'campaigns/updates' must be declared before
+  // 'campaigns/:id', otherwise Nest/Express matches ':id' first (id='updates').
+  @Get('campaigns/updates')
+  @ApiOperation({ summary: 'List campaign updates pending admin approval' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [{ id: 'cuid_1', title: 'First batch done!', status: 'PENDING' }],
+          total: 1,
+        },
+      },
+    },
+  })
+  getPendingUpdates(@Query('page') page = 1, @Query('limit') limit = 20) {
+    return this.adminService.getPendingUpdates(Number(page), Number(limit));
+  }
+
   @Get('campaigns/:id')
   @ApiOperation({ summary: 'Get single campaign by ID (admin view)' })
   @ApiOkResponse({
@@ -124,6 +152,9 @@ export class AdminController {
 
   @Get('campaigns')
   @ApiOperation({ summary: 'List all campaigns with optional status filter' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({ name: 'status', required: false, enum: CampaignStatus })
   @ApiOkResponse({
     schema: {
       example: {
@@ -190,6 +221,94 @@ export class AdminController {
     @CurrentUser() user: JwtPayload,
   ) {
     return this.campaignsService.update(id, user.sub, dto);
+  }
+
+  @Post('campaigns/:id/donations/adjustment')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Insert a raised-amount adjustment on a campaign (positive or negative)',
+    description:
+      'Creates a MANUAL donation record that adjusts the total raised. Use a positive amountNaira to add (e.g. offline bank transfer received) or a negative value to subtract (e.g. refund or correction). All adjustments are logged with the reason.',
+  })
+  @ApiBody({ type: RaisedAdjustmentDto })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          donationId: 'cuid_example',
+          campaignId: 'cuid_example',
+          amountNaira: 50000,
+          amountKobo: '5000000',
+          reason: 'Offline bank transfer received on 2026-07-01',
+        },
+      },
+    },
+  })
+  adjustRaisedAmount(
+    @Param('id') id: string,
+    @Body() dto: RaisedAdjustmentDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.adjustRaisedAmount(
+      id,
+      dto.amountNaira,
+      dto.reason,
+      user.sub,
+      clientInfo,
+    );
+  }
+
+  @Get('campaigns/:id/donations')
+  @ApiOperation({ summary: 'List all successful donations for a campaign (admin view)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_example',
+            donorName: 'Yusuf Abdullahi (Admin)',
+            donorEmail: null,
+            amountKobo: '16915360000',
+            paymentGateway: 'MANUAL',
+            gatewayReference: 'ADMIN_ADJ_1751234567890_abc123',
+            message: 'Offline bank transfer received',
+            visibility: 'PUBLIC_ALL',
+            createdAt: '2026-07-02T10:00:00.000Z',
+          },
+        ],
+      },
+    },
+  })
+  getCampaignDonations(@Param('id') id: string) {
+    return this.adminService.getCampaignDonations(id);
+  }
+
+  @Delete('donations/:donationId')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Delete a MANUAL adjustment donation record (SUPER_ADMIN only)',
+    description:
+      'Permanently deletes a MANUAL-gateway donation (ADMIN_ADJ or SEED_HISTORICAL). ' +
+      'Real Paystack donations are rejected with 400. Use this to remove erroneous adjustments.',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { deleted: true, donationId: 'cuid_example', gatewayReference: 'ADMIN_ADJ_...' },
+      },
+    },
+  })
+  deleteManualDonation(
+    @Param('donationId') donationId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.deleteManualDonation(donationId, user, clientInfo);
   }
 
   @Post('campaigns/:id/pause')
@@ -263,23 +382,6 @@ export class AdminController {
 
   // ── Campaign update approval queue ────────────────────────────────────────
 
-  @Get('campaigns/updates')
-  @ApiOperation({ summary: 'List campaign updates pending admin approval' })
-  @ApiOkResponse({
-    schema: {
-      example: {
-        success: true,
-        data: {
-          items: [{ id: 'cuid_1', title: 'First batch done!', status: 'PENDING' }],
-          total: 1,
-        },
-      },
-    },
-  })
-  getPendingUpdates(@Query('page') page = 1, @Query('limit') limit = 20) {
-    return this.adminService.getPendingUpdates(Number(page), Number(limit));
-  }
-
   @Patch('campaigns/updates/:updateId/approve')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -306,6 +408,70 @@ export class AdminController {
     return this.adminService.rejectUpdate(updateId, user.sub, dto.reason);
   }
 
+  // ── User directory (ADMIN + SUPER_ADMIN, read-only) ───────────────────────
+
+  @Get('users')
+  @ApiOperation({
+    summary: 'List users with search, role, and campaigner filters',
+    description:
+      'Search matches email, first name, last name, or phone (case-insensitive, partial match). ' +
+      'Soft-deleted accounts are excluded unless includeDeleted=true.',
+  })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiQuery({ name: 'role', required: false, enum: UserRole })
+  @ApiQuery({ name: 'isCampaigner', required: false, type: Boolean })
+  @ApiQuery({ name: 'includeDeleted', required: false, type: Boolean })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          items: [
+            {
+              id: 'cuid_example',
+              email: 'donor@infaq.ng',
+              role: 'DONOR',
+              firstName: 'Yusuf',
+              lastName: 'Abdullahi',
+              isCampaigner: false,
+              campaignerTier: 'UNVERIFIED',
+              createdAt: '2026-05-20T12:00:00.000Z',
+            },
+          ],
+          total: 1,
+        },
+      },
+    },
+  })
+  listUsers(@Query() query: QueryUsersDto) {
+    return this.adminService.listUsers(query);
+  }
+
+  @Get('users/:userId')
+  @ApiOperation({ summary: 'Get a single user by ID (admin view)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          email: 'donor@infaq.ng',
+          role: 'DONOR',
+          firstName: 'Yusuf',
+          lastName: 'Abdullahi',
+          isCampaigner: false,
+          campaignerTier: 'UNVERIFIED',
+          createdAt: '2026-05-20T12:00:00.000Z',
+        },
+      },
+    },
+  })
+  getUserById(@Param('userId') userId: string) {
+    return this.adminService.getUserById(userId);
+  }
+
   // ── SUPER_ADMIN: user management ──────────────────────────────────────────
 
   @Post('users/invite')
@@ -327,8 +493,12 @@ export class AdminController {
       },
     },
   })
-  inviteAdmin(@CurrentUser() user: JwtPayload, @Body() dto: InviteAdminDto) {
-    return this.adminService.inviteAdmin(dto, user.role);
+  inviteAdmin(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: InviteAdminDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.inviteAdmin(dto, user, clientInfo);
   }
 
   // ── SUPER_ADMIN: session invalidation + MFA reset ─────────────────────────
@@ -340,9 +510,13 @@ export class AdminController {
   @ApiOkResponse({
     schema: { example: { success: true, data: { message: 'Sessions invalidated' } } },
   })
-  invalidateUserSessions(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+  invalidateUserSessions(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
     return this.adminService
-      .invalidateUserSessions(userId, user.role)
+      .invalidateUserSessions(userId, user, clientInfo)
       .then(() => ({ message: 'All sessions for user have been invalidated' }));
   }
 
@@ -351,9 +525,144 @@ export class AdminController {
   @Roles(UserRole.SUPER_ADMIN)
   @ApiOperation({ summary: 'Reset MFA for a locked-out admin (SUPER_ADMIN only)' })
   @ApiOkResponse({ schema: { example: { success: true, data: { message: 'MFA reset' } } } })
-  resetAdminMfa(@Param('userId') userId: string, @CurrentUser() user: JwtPayload) {
+  resetAdminMfa(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
     return this.adminService
-      .resetAdminMfa(userId, user.role)
+      .resetAdminMfa(userId, user, clientInfo)
       .then(() => ({ message: 'MFA has been reset. User must re-enrol.' }));
+  }
+
+  // ── SUPER_ADMIN: role change, deactivation, reactivation ──────────────────
+
+  @Patch('users/:userId/role')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: "Change a user's role (SUPER_ADMIN only)" })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'Role updated' } } } })
+  updateUserRole(
+    @Param('userId') userId: string,
+    @Body() dto: UpdateUserRoleDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .updateUserRole(userId, dto.role, user, clientInfo)
+      .then(() => ({ message: 'Role updated. User must log in again.' }));
+  }
+
+  @Post('users/:userId/deactivate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Deactivate a user account (SUPER_ADMIN only)' })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'User deactivated' } } } })
+  deactivateUser(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .deactivateUser(userId, user, clientInfo)
+      .then(() => ({ message: 'User has been deactivated.' }));
+  }
+
+  @Post('users/:userId/reactivate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Reactivate a deactivated user account (SUPER_ADMIN only)' })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'User reactivated' } } } })
+  reactivateUser(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .reactivateUser(userId, user, clientInfo)
+      .then(() => ({ message: 'User has been reactivated.' }));
+  }
+
+  // ── Paystack reconciliation ───────────────────────────────────────────────
+
+  @Post('reconcile/donations')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Reconcile Paystack transactions against the Donation table (SUPER_ADMIN only)',
+    description:
+      'Fetches every successful Paystack transaction and syncs missing or PENDING donations. ' +
+      'Pass ?dryRun=true to preview what would change without writing to the database.',
+  })
+  @ApiQuery({ name: 'dryRun', required: false, type: Boolean })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          dryRun: false,
+          total: 210,
+          alreadySynced: 185,
+          pendingFixed: 10,
+          newCreated: 13,
+          skipped: 2,
+          skippedReferences: ['ref_abc', 'ref_xyz'],
+        },
+      },
+    },
+  })
+  reconcileDonations(
+    @Query('dryRun') dryRun: string | undefined,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.reconcilePaystackDonations(dryRun === 'true', user, clientInfo);
+  }
+
+  @Post('reconcile/donations/historical-import')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary:
+      'Import pre-backend Paystack donations with manual campaign mapping (SUPER_ADMIN only)',
+    description:
+      'For Paystack transactions that have no campaignId in metadata (paid before the backend existed), ' +
+      'provide a manual reference → campaignId mapping. Each reference is verified against Paystack to get ' +
+      'the real amount and donor email. SEED_HISTORICAL bulk records for the affected campaigns are removed ' +
+      'and replaced with individual donation records. Pass ?dryRun=true to preview without writing.',
+  })
+  @ApiQuery({ name: 'dryRun', required: false, type: Boolean })
+  @ApiBody({ type: HistoricalImportDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          dryRun: true,
+          total: 103,
+          willImport: 100,
+          alreadyExists: 0,
+          campaignNotFound: 2,
+          paystackFetchFailed: 1,
+          seedRecordsToRemove: [
+            { reference: 'SEED_HISTORICAL_001', amountKobo: '50000000', campaignId: 'cmxyz...' },
+          ],
+          affectedCampaigns: ['cmxyz...'],
+        },
+      },
+    },
+  })
+  importHistoricalDonations(
+    @Body() dto: HistoricalImportDto,
+    @Query('dryRun') dryRun: string | undefined,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.importHistoricalDonations(
+      dto.mappings,
+      dryRun === 'true',
+      user,
+      clientInfo,
+    );
   }
 }

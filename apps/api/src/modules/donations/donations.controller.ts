@@ -22,6 +22,7 @@ import {
   ApiOkResponse,
   ApiCreatedResponse,
   ApiProduces,
+  ApiBody,
 } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { Request } from 'express';
@@ -31,6 +32,7 @@ import { InitiateDonationDto } from './dto/initiate-donation.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { IdempotencyInterceptor } from '../../common/interceptors/idempotency.interceptor';
 import { JwtPayload } from '@infaq/types';
@@ -142,6 +144,8 @@ export class DonationsController {
   @Get('me/donations')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Authenticated donor donation history' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiOkResponse({
     schema: {
       example: {
@@ -210,6 +214,14 @@ export class DonationsController {
   @Patch('me/recurring/:planId')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Pause, resume, or cancel recurring donation plan' })
+  @ApiBody({
+    schema: {
+      properties: {
+        action: { type: 'string', enum: ['pause', 'resume', 'cancel'], example: 'pause' },
+      },
+      required: ['action'],
+    },
+  })
   @ApiOkResponse({
     schema: {
       example: {
@@ -350,7 +362,8 @@ export class DonationsController {
   upsertNotificationPreference(
     @CurrentUser() user: JwtPayload,
     @Body() dto: UpsertNotificationPreferenceDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.donationsService.upsertNotificationPreference(user.sub, dto);
+    return this.donationsService.upsertNotificationPreference(user.sub, dto, clientInfo);
   }
 }

@@ -22,6 +22,7 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | File                                                   | Description                                   |
 | ------------------------------------------------------ | --------------------------------------------- |
 | [auth.md](./auth.md)                                   | Registration, login, MFA, tokens, profile     |
+| [rbac.md](./rbac.md)                                   | Roles, guard chain, permission matrix         |
 | [campaigns.md](./campaigns.md)                         | Campaign CRUD, submission, milestones         |
 | [donations.md](./donations.md)                         | Initiate donations, receipts, recurring plans |
 | [payments.md](./payments.md)                           | Paystack webhook receiver                     |
@@ -30,6 +31,8 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | [admin.md](./admin.md)                                 | Admin dashboard, campaign management, exports |
 | [campaign-verification.md](./campaign-verification.md) | Review queue, approve/reject campaigns        |
 | [kyc.md](./kyc.md)                                     | KYC tier system, submission, admin review     |
+| [tickets.md](./tickets.md)                             | Support tickets & refund requests             |
+| [contact.md](./contact.md)                             | Contact us form, admin inbox & reply          |
 
 ---
 

@@ -24,6 +24,7 @@ import { QueryNotificationsDto } from './dto/query-notifications.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload } from '@infaq/types';
 
 @ApiTags('Notifications')
@@ -133,7 +134,8 @@ export class NotificationsController {
   updatePreferences(
     @CurrentUser() user: JwtPayload,
     @Body() dto: UpdateNotificationPreferencesDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.notificationsService.upsertPreferences(user.sub, dto);
+    return this.notificationsService.upsertPreferences(user.sub, dto, clientInfo);
   }
 }

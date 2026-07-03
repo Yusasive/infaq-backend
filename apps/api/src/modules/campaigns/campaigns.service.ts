@@ -14,7 +14,7 @@ import { generateSlug } from '../../common/utils/slug.util';
 import { sanitizeHtml } from '../../common/utils/sanitize.util';
 import { encrypt } from '../../common/utils/crypto.util';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
-import { EmailJobType } from '@infaq/types';
+import { EmailJobType, UserRole } from '@infaq/types';
 import { KYC_GOAL_CAP_KOBO } from '../../common/constants/kyc.constants';
 import { formatKoboToNaira } from '../../common/utils/money.util';
 import { createHash } from 'crypto';
@@ -139,6 +139,25 @@ export class CampaignsService {
     return result;
   }
 
+  // ── Campaigner tier: goal-amount cap ──────────────────────────────────────
+  // campaignerTier is a second, orthogonal authorization axis alongside
+  // UserRole — it caps the goal amount a campaigner can set until they clear
+  // KYC (see docs/rbac.md). Shared by create() and update() so the rule lives
+  // in exactly one place.
+
+  private async assertGoalWithinTierCap(userId: string, goalAmountKobo: number): Promise<void> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { campaignerTier: true },
+    });
+    const cap = KYC_GOAL_CAP_KOBO[user!.campaignerTier];
+    if (cap !== null && BigInt(goalAmountKobo) > cap) {
+      throw new ForbiddenException(
+        `Your account tier (${user!.campaignerTier}) limits campaign goals to ₦${formatKoboToNaira(cap)}. Submit KYC verification to raise your limit.`,
+      );
+    }
+  }
+
   // ── Campaigner: Create draft ───────────────────────────────────────────────
 
   async create(userId: string, dto: CreateCampaignDto): Promise<Campaign> {
@@ -150,16 +169,7 @@ export class CampaignsService {
     }
 
     // Enforce KYC tier goal cap
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { campaignerTier: true },
-    });
-    const cap = KYC_GOAL_CAP_KOBO[user!.campaignerTier];
-    if (cap !== null && BigInt(dto.goalAmountKobo) > cap) {
-      throw new ForbiddenException(
-        `Your account tier (${user!.campaignerTier}) limits campaign goals to ₦${formatKoboToNaira(cap)}. Submit KYC verification to raise your limit.`,
-      );
-    }
+    await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
 
     const campaign = await this.prisma.campaign.create({
       data: {
@@ -213,16 +223,7 @@ export class CampaignsService {
     if (dto.isZakatEligible !== undefined) data.isZakatEligible = dto.isZakatEligible;
     if (dto.zakatJustification !== undefined) data.zakatJustification = dto.zakatJustification;
     if (dto.goalAmountKobo !== undefined) {
-      const owner = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: { campaignerTier: true },
-      });
-      const cap = KYC_GOAL_CAP_KOBO[owner!.campaignerTier];
-      if (cap !== null && BigInt(dto.goalAmountKobo) > cap) {
-        throw new ForbiddenException(
-          `Your account tier (${owner!.campaignerTier}) limits campaign goals to ₦${formatKoboToNaira(cap)}.`,
-        );
-      }
+      await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
       data.goalAmountKobo = BigInt(dto.goalAmountKobo);
     }
     if (dto.currency !== undefined) data.currency = dto.currency;
@@ -351,7 +352,7 @@ export class CampaignsService {
 
     // Notify admins
     const admins = await this.prisma.user.findMany({
-      where: { role: { in: ['ADMIN', 'SUPER_ADMIN'] }, deletedAt: null },
+      where: { role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] }, deletedAt: null },
     });
 
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
@@ -454,7 +455,7 @@ export class CampaignsService {
     const [totalRaised, activeCampaigns, donorCount] = await this.prisma.$transaction([
       this.prisma.donation.aggregate({
         where: { status: 'SUCCESSFUL' },
-        _sum: { netAmountKobo: true },
+        _sum: { amountKobo: true },
       }),
       this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
       this.prisma.donation.groupBy({
@@ -465,7 +466,7 @@ export class CampaignsService {
     ]);
 
     const stats = {
-      totalRaisedKobo: (totalRaised._sum.netAmountKobo ?? 0n).toString(),
+      totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       activeCampaigns,
       donorCount: donorCount.length,
     };

@@ -20,6 +20,7 @@ interface PaystackVerifyResponse {
   customer: { email: string; customerCode?: string };
   subscriptionCode?: string;
   authorizationCode?: string;
+  paidAt?: string;
 }
 
 interface PaystackPlanResponse {
@@ -143,6 +144,7 @@ export class PaystackService {
       authorization?: { authorization_code?: string };
       subscription?: { subscription_code: string };
       subscription_code?: string;
+      paid_at?: string;
     }>('GET', `/transaction/verify/${reference}`);
 
     return {
@@ -159,6 +161,7 @@ export class PaystackService {
       },
       authorizationCode: data.authorization?.authorization_code,
       subscriptionCode: data.subscription?.subscription_code ?? data.subscription_code,
+      paidAt: data.paid_at,
     };
   }
 
@@ -378,6 +381,74 @@ export class PaystackService {
     );
     const entry = data.find((b) => b.currency === currency);
     return entry?.balance ?? 0;
+  }
+
+  async listTransactions(
+    params: {
+      status?: 'success' | 'failed' | 'abandoned';
+      perPage?: number;
+      page?: number;
+      from?: string;
+      to?: string;
+    } = {},
+  ): Promise<{
+    data: Array<{
+      reference: string;
+      amount: number;
+      currency: string;
+      status: string;
+      createdAt: string;
+      customer: { email: string; customerCode?: string };
+      metadata: Record<string, unknown>;
+    }>;
+    meta: { total: number; page: number; pageCount: number };
+  }> {
+    const qs = new URLSearchParams({
+      perPage: String(params.perPage ?? 100),
+      page: String(params.page ?? 1),
+      ...(params.status && { status: params.status }),
+      ...(params.from && { from: params.from }),
+      ...(params.to && { to: params.to }),
+    });
+
+    // Paystack's list endpoints return { status, data: [...], meta: {...} } at the
+    // top level. The shared request() helper only returns json.data, so we fetch
+    // directly here to capture both the array and the pagination meta.
+    const response = await fetch(`${this.baseUrl}/transaction?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${this.secretKey}`, 'Content-Type': 'application/json' },
+    });
+
+    const json = (await response.json()) as {
+      status: boolean;
+      message: string;
+      data: Array<{
+        reference: string;
+        amount: number;
+        currency: string;
+        status: string;
+        created_at: string;
+        customer: { email: string; customer_code?: string };
+        metadata: Record<string, unknown>;
+      }>;
+      meta: { total: number; page: number; pageCount: number };
+    };
+
+    if (!response.ok || !json.status) {
+      throw new BadGatewayException(`Paystack error: ${json.message}`);
+    }
+
+    return {
+      data: (json.data ?? []).map((t) => ({
+        reference: t.reference,
+        amount: t.amount,
+        currency: t.currency,
+        status: t.status,
+        createdAt: t.created_at,
+        customer: { email: t.customer.email, customerCode: t.customer.customer_code },
+        metadata: t.metadata ?? {},
+      })),
+      meta: json.meta ?? { total: 0, page: 1, pageCount: 1 },
+    };
   }
 
   verifyWebhookSignature(body: string, signature: string): boolean {

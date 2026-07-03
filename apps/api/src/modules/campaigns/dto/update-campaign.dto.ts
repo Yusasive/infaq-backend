@@ -65,19 +65,19 @@ export class AddBankDetailDto {
 }
 
 export class AddDocumentDto {
-  @ApiPropertyOptional()
+  @ApiProperty({ example: 'https://res.cloudinary.com/example/raw/upload/campaigns/doc.pdf' })
   @IsString()
   url: string;
 
-  @ApiPropertyOptional()
+  @ApiProperty({ example: 'campaigns/documents/private/doc' })
   @IsString()
   publicId: string;
 
-  @ApiPropertyOptional({ enum: ['pdf', 'jpg', 'png'] })
+  @ApiProperty({ enum: ['pdf', 'jpg', 'png'], example: 'pdf' })
   @IsString()
   fileType: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ example: 'Registration Certificate' })
   @IsOptional()
   @IsString()
   @MaxLength(100)

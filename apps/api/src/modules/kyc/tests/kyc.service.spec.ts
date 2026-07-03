@@ -9,6 +9,7 @@ import { PrismaService } from '../../../common/services/prisma.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { MAX_KYC_RESUBMISSIONS } from '../../../common/constants/kyc.constants';
 import { SubmitKycDto, KycTierTargetDto } from '../dto/kyc.dto';
+import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 
 // ─── Shared fixtures ──────────────────────────────────────────────────────────
 
@@ -58,15 +59,20 @@ describe('KycService', () => {
   let prisma: DeepMockProxy<PrismaService>;
   let notifications: DeepMockProxy<NotificationsService>;
   let config: DeepMockProxy<ConfigService>;
+  let auditLogs: DeepMockProxy<AuditLogsService>;
 
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
     notifications = mockDeep<NotificationsService>();
     config = mockDeep<ConfigService>();
+    auditLogs = mockDeep<AuditLogsService>();
+    auditLogs.buildData.mockImplementation((...args: any[]) => args[0]);
 
-    config.get.mockReturnValue('http://localhost:3000');
+    (config.get as any).mockImplementation((key: string, def?: any) =>
+      key === 'APP_URL' ? 'http://localhost:3000' : (def ?? 'http://localhost:3000'),
+    );
 
-    service = new KycService(prisma as any, notifications, config);
+    service = new KycService(prisma as any, notifications, config, auditLogs);
   });
 
   // ── submit() ───────────────────────────────────────────────────────────────

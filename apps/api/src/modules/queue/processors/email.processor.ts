@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as nodemailer from 'nodemailer';
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { ConfigService } from '@nestjs/config';
-import { EmailJob, EmailJobType } from '@infaq/types';
+import { EmailJob, EmailJobType, UserRole } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue.constants';
 import { DlqJob } from './dlq.processor';
 
@@ -685,18 +685,51 @@ export class EmailProcessor extends WorkerHost {
 
       case EmailJobType.ADMIN_INVITE:
         return {
-          subject: `You've been invited to join infaq.ng as ${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}`,
+          subject: `You've been invited to join infaq.ng as ${p.role === UserRole.SUPER_ADMIN ? 'Super Admin' : 'Admin'}`,
           html: this.buildEmail({
             heading: "You've been invited to infaq.ng Admin",
             greeting: `As-salamu Alaykum, ${p.name}.`,
             paragraphs: [
-              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}</strong>.`,
+              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === UserRole.SUPER_ADMIN ? 'Super Admin' : 'Admin'}</strong>.`,
               `To activate your account, click the button below to set your password. This invitation link expires in <strong>${p.expiresInHours ?? 72} hours</strong>.`,
             ],
             infoRows: [{ label: 'Your email', value: p.email }],
             cta: { label: 'Set My Password', url: p.setupUrl, color: '#B45309' },
             note: `If you did not expect this invitation, you can safely ignore this email. The link will expire automatically.`,
             isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.CONTACT_RECEIVED:
+        return {
+          subject: `[Contact] New message from ${p.senderName} — ${p.subject}`,
+          html: this.buildEmail({
+            heading: 'New contact form message',
+            paragraphs: [`Someone has submitted a message through the contact form on infaq.ng.`],
+            infoRows: [
+              { label: 'Name', value: p.senderName },
+              { label: 'Email', value: p.senderEmail },
+              { label: 'Subject', value: p.subject },
+              { label: 'Message', value: p.message },
+            ],
+            cta: { label: 'View in Dashboard', url: p.dashboardUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.CONTACT_REPLY:
+        return {
+          subject: `Re: ${p.subject} — infaq.ng Support`,
+          html: this.buildEmail({
+            heading: 'Reply from infaq.ng Support',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Thank you for reaching out to us. Here is our response to your message:`,
+              `<blockquote style="border-left:4px solid #B45309;padding-left:12px;color:#555;">${p.replyMessage}</blockquote>`,
+              `If you have further questions, feel free to contact us again.`,
+            ],
+            infoRows: [{ label: 'Your original subject', value: p.subject }],
+            cta: { label: 'Visit infaq.ng', url: 'https://infaq.ng' },
           }),
         };
 

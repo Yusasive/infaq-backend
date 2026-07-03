@@ -23,6 +23,10 @@ import {
   ApproveWithdrawalDto,
   RejectWithdrawalDto,
 } from './dto/withdrawal.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { AuditCategory } from '@prisma/client';
 
 @Injectable()
 export class WithdrawalsService {
@@ -34,11 +38,12 @@ export class WithdrawalsService {
     private readonly notifications: NotificationsService,
     private readonly paystack: PaystackService,
     private readonly config: ConfigService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Create withdrawal request ─────────────────────────────────────────────
 
-  async create(adminId: string, dto: CreateWithdrawalDto) {
+  async create(adminId: string, dto: CreateWithdrawalDto, clientInfo?: ClientInfo) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: dto.campaignId, deletedAt: null },
       include: { bankDetails: true },
@@ -71,7 +76,12 @@ export class WithdrawalsService {
       where: {
         campaign: { createdById: campaign.createdById },
         status: {
-          in: [WithdrawalStatus.PENDING, WithdrawalStatus.APPROVED, WithdrawalStatus.DISBURSED],
+          in: [
+            WithdrawalStatus.PENDING,
+            WithdrawalStatus.PROCESSING,
+            WithdrawalStatus.APPROVED,
+            WithdrawalStatus.DISBURSED,
+          ],
         },
         createdAt: { gte: startOfMonth },
       },
@@ -121,12 +131,26 @@ export class WithdrawalsService {
         },
       });
 
+      await this.auditLogs.log(
+        {
+          actorId: adminId,
+          category: AuditCategory.WITHDRAWAL,
+          action: AUDIT_ACTIONS.WITHDRAWAL_CREATED,
+          targetType: 'Withdrawal',
+          targetId: w.id,
+          description: `Requested withdrawal of ${formatKoboToNaira(amountKobo)} for campaign "${campaign.title}"`,
+          metadata: { amountKobo: amountKobo.toString(), campaignId: dto.campaignId },
+          ...clientInfo,
+        },
+        tx,
+      );
+
       return w;
     });
 
     // Notify SUPER_ADMIN
     const superAdmins = await this.prisma.user.findMany({
-      where: { role: 'SUPER_ADMIN', deletedAt: null },
+      where: { role: UserRole.SUPER_ADMIN, deletedAt: null },
     });
 
     await this.notifications.enqueueEmailBatch(
@@ -172,8 +196,9 @@ export class WithdrawalsService {
   async approve(
     withdrawalId: string,
     actorId: string,
-    actorRole: string,
+    actorRole: UserRole,
     dto: ApproveWithdrawalDto,
+    clientInfo?: ClientInfo,
   ) {
     const withdrawal = await this.prisma.withdrawal.findUnique({
       where: { id: withdrawalId },
@@ -200,53 +225,80 @@ export class WithdrawalsService {
       throw new BadRequestException('Campaign has no bank details');
     }
 
+    // Atomically claim the withdrawal before touching Paystack. This is a
+    // conditional UPDATE ... WHERE status = 'PENDING': Postgres row-locks the
+    // row for the first writer and re-checks the WHERE predicate for any
+    // writer that was blocked behind it, so only one concurrent approve()
+    // call (double-click, retry, two admins) can ever win the claim. Without
+    // this, two callers could both pass the read-only check above and both
+    // trigger a real Paystack transfer for the same withdrawal.
+    const claim = await this.prisma.withdrawal.updateMany({
+      where: { id: withdrawalId, status: WithdrawalStatus.PENDING },
+      data: { status: WithdrawalStatus.PROCESSING },
+    });
+    if (claim.count === 0) {
+      throw new BadRequestException(
+        'This withdrawal is already being processed by another request.',
+      );
+    }
+
     let transferRef: string;
 
-    if (withdrawal.campaign.subaccountCode) {
-      // Subaccount model: trigger settlement by switching the subaccount from manual
-      // to auto settlement schedule. Paystack will disburse the accumulated balance
-      // to the campaign's registered bank account on the next settlement cycle (T+1).
-      await this.paystack.updateSubaccount(withdrawal.campaign.subaccountCode, {
-        settlementSchedule: 'auto',
-      });
-      transferRef = `SA-${withdrawal.campaign.subaccountCode}`;
-      this.logger.log(
-        `Settlement triggered for campaign ${withdrawal.campaign.id} ` +
-          `via subaccount ${withdrawal.campaign.subaccountCode}`,
-      );
-    } else {
-      // Legacy model: transfer directly from main Paystack balance.
-      // Used for campaigns approved before subaccounts were introduced.
-      const accountNumber = decrypt(
-        withdrawal.campaign.bankDetails.accountNumber,
-        this.config.getOrThrow('ENCRYPTION_KEY'),
-      );
+    try {
+      if (withdrawal.campaign.subaccountCode) {
+        // Subaccount model: trigger settlement by switching the subaccount from manual
+        // to auto settlement schedule. Paystack will disburse the accumulated balance
+        // to the campaign's registered bank account on the next settlement cycle (T+1).
+        await this.paystack.updateSubaccount(withdrawal.campaign.subaccountCode, {
+          settlementSchedule: 'auto',
+        });
+        transferRef = `SA-${withdrawal.campaign.subaccountCode}`;
+        this.logger.log(
+          `Settlement triggered for campaign ${withdrawal.campaign.id} ` +
+            `via subaccount ${withdrawal.campaign.subaccountCode}`,
+        );
+      } else {
+        // Legacy model: transfer directly from main Paystack balance.
+        // Used for campaigns approved before subaccounts were introduced.
+        const accountNumber = decrypt(
+          withdrawal.campaign.bankDetails.accountNumber,
+          this.config.getOrThrow('ENCRYPTION_KEY'),
+        );
 
-      const paystackBalance = await this.paystack.getBalance('NGN');
-      if (paystackBalance < Number(withdrawal.amountKobo)) {
-        this.logger.error(
-          `Insufficient Paystack balance for withdrawal ${withdrawalId}: ` +
-            `needed ${withdrawal.amountKobo} kobo, available ${paystackBalance} kobo`,
-        );
-        throw new BadRequestException(
-          'Insufficient platform balance to process this withdrawal. Please contact the administrator.',
-        );
+        const paystackBalance = await this.paystack.getBalance('NGN');
+        if (paystackBalance < Number(withdrawal.amountKobo)) {
+          this.logger.error(
+            `Insufficient Paystack balance for withdrawal ${withdrawalId}: ` +
+              `needed ${withdrawal.amountKobo} kobo, available ${paystackBalance} kobo`,
+          );
+          throw new BadRequestException(
+            'Insufficient platform balance to process this withdrawal. Please contact the administrator.',
+          );
+        }
+
+        const { recipientCode } = await this.paystack.createTransferRecipient({
+          accountNumber,
+          bankCode: withdrawal.campaign.bankDetails.bankCode,
+          name: withdrawal.campaign.bankDetails.accountName,
+        });
+
+        const { transferCode } = await this.paystack.initiateTransfer({
+          amount: Number(withdrawal.amountKobo),
+          reference: `WD-${createId()}`,
+          recipientCode,
+          reason: `Withdrawal for campaign: ${withdrawal.campaign.title}`,
+        });
+
+        transferRef = transferCode;
       }
-
-      const { recipientCode } = await this.paystack.createTransferRecipient({
-        accountNumber,
-        bankCode: withdrawal.campaign.bankDetails.bankCode,
-        name: withdrawal.campaign.bankDetails.accountName,
+    } catch (err) {
+      // Release the claim so the withdrawal isn't stuck in PROCESSING forever
+      // and an admin can retry the approval.
+      await this.prisma.withdrawal.updateMany({
+        where: { id: withdrawalId, status: WithdrawalStatus.PROCESSING },
+        data: { status: WithdrawalStatus.PENDING },
       });
-
-      const { transferCode } = await this.paystack.initiateTransfer({
-        amount: Number(withdrawal.amountKobo),
-        reference: `WD-${createId()}`,
-        recipientCode,
-        reason: `Withdrawal for campaign: ${withdrawal.campaign.title}`,
-      });
-
-      transferRef = transferCode;
+      throw err;
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -271,6 +323,21 @@ export class WithdrawalsService {
         },
       });
 
+      await this.auditLogs.log(
+        {
+          actorId,
+          actorRole: actorRole as UserRole,
+          category: AuditCategory.WITHDRAWAL,
+          action: AUDIT_ACTIONS.WITHDRAWAL_APPROVED,
+          targetType: 'Withdrawal',
+          targetId: withdrawalId,
+          description: `Approved withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}"`,
+          metadata: { amountKobo: withdrawal.amountKobo.toString(), transferRef, notes: dto.notes },
+          ...clientInfo,
+        },
+        tx,
+      );
+
       return w;
     });
 
@@ -288,21 +355,38 @@ export class WithdrawalsService {
 
   // ── Reject withdrawal ─────────────────────────────────────────────────────
 
-  async reject(withdrawalId: string, actorId: string, dto: RejectWithdrawalDto) {
-    const withdrawal = await this.prisma.withdrawal.findUnique({ where: { id: withdrawalId } });
+  async reject(
+    withdrawalId: string,
+    actorId: string,
+    dto: RejectWithdrawalDto,
+    clientInfo?: ClientInfo,
+  ) {
+    const withdrawal = await this.prisma.withdrawal.findUnique({
+      where: { id: withdrawalId },
+      include: { campaign: { select: { title: true } } },
+    });
     if (!withdrawal) throw new NotFoundException('Withdrawal not found');
     if (withdrawal.status !== WithdrawalStatus.PENDING) {
       throw new BadRequestException(`Cannot reject a withdrawal in ${withdrawal.status} status`);
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const w = await tx.withdrawal.update({
-        where: { id: withdrawalId },
+      // Conditional update guards against a concurrent approve()/reject() call
+      // racing this one: only the request that actually flips PENDING -> REJECTED
+      // proceeds, so a withdrawal can't be rejected after it's already been
+      // claimed for approval (or rejected twice).
+      const claim = await tx.withdrawal.updateMany({
+        where: { id: withdrawalId, status: WithdrawalStatus.PENDING },
         data: {
           status: WithdrawalStatus.REJECTED,
           rejectionReason: dto.rejectionReason,
         },
       });
+      if (claim.count === 0) {
+        throw new BadRequestException('This withdrawal is no longer pending.');
+      }
+
+      const w = await tx.withdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
 
       await tx.withdrawalAuditLog.create({
         data: {
@@ -314,6 +398,23 @@ export class WithdrawalsService {
           notes: dto.rejectionReason,
         },
       });
+
+      await this.auditLogs.log(
+        {
+          actorId,
+          category: AuditCategory.WITHDRAWAL,
+          action: AUDIT_ACTIONS.WITHDRAWAL_REJECTED,
+          targetType: 'Withdrawal',
+          targetId: withdrawalId,
+          description: `Rejected withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}": ${dto.rejectionReason}`,
+          metadata: {
+            amountKobo: withdrawal.amountKobo.toString(),
+            rejectionReason: dto.rejectionReason,
+          },
+          ...clientInfo,
+        },
+        tx,
+      );
 
       return w;
     });
@@ -375,7 +476,12 @@ export class WithdrawalsService {
         where: {
           campaignId,
           status: {
-            in: [WithdrawalStatus.APPROVED, WithdrawalStatus.DISBURSED, WithdrawalStatus.PENDING],
+            in: [
+              WithdrawalStatus.PENDING,
+              WithdrawalStatus.PROCESSING,
+              WithdrawalStatus.APPROVED,
+              WithdrawalStatus.DISBURSED,
+            ],
           },
         },
         _sum: { amountKobo: true },

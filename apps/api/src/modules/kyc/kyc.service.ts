@@ -13,6 +13,10 @@ import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.
 import { EmailJobType, UserRole } from '@infaq/types';
 import { MAX_KYC_RESUBMISSIONS } from '../../common/constants/kyc.constants';
 import { SubmitKycDto, DeclineKycDto } from './dto/kyc.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { AuditCategory } from '@prisma/client';
 
 @Injectable()
 export class KycService {
@@ -22,11 +26,12 @@ export class KycService {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Campaigner: Submit KYC ────────────────────────────────────────────────
 
-  async submit(userId: string, dto: SubmitKycDto) {
+  async submit(userId: string, dto: SubmitKycDto, clientInfo?: ClientInfo) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');
 
@@ -80,7 +85,6 @@ export class KycService {
         targetTier,
         documentUrls: dto.documentUrls,
         nin: dto.nin,
-        bvn: dto.bvn,
         resubmissionCount,
       },
     });
@@ -88,7 +92,7 @@ export class KycService {
     // Notify all admins
     const admins = await this.prisma.user.findMany({
       where: {
-        role: { in: [UserRole.ADMIN as any, UserRole.SUPER_ADMIN as any] },
+        role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] },
         deletedAt: null,
       },
     });
@@ -108,6 +112,20 @@ export class KycService {
     );
 
     this.logger.log(`KYC submitted: user=${userId} targetTier=${targetTier}`);
+
+    await this.auditLogs.log({
+      actorId: userId,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.KYC,
+      action: AUDIT_ACTIONS.KYC_SUBMITTED,
+      targetType: 'KycSubmission',
+      targetId: submission.id,
+      description: `${user.email} submitted KYC for ${targetTier} tier`,
+      metadata: { targetTier, resubmissionCount },
+      ...clientInfo,
+    });
+
     return submission;
   }
 
@@ -176,7 +194,7 @@ export class KycService {
 
   // ── Admin: Approve KYC ────────────────────────────────────────────────────
 
-  async approve(submissionId: string, adminId: string) {
+  async approve(submissionId: string, adminId: string, clientInfo?: ClientInfo) {
     const submission = await this.prisma.kycSubmission.findUnique({
       where: { id: submissionId },
       include: { user: true },
@@ -215,6 +233,22 @@ export class KycService {
         where: { id: submission.userId },
         data: { campaignerTier: newTier },
       }),
+      this.prisma.auditLog.create({
+        data: this.auditLogs.buildData({
+          actorId: adminId,
+          category: AuditCategory.KYC,
+          action: AUDIT_ACTIONS.KYC_APPROVED,
+          targetType: 'KycSubmission',
+          targetId: submissionId,
+          description: `Approved KYC for ${submission.user.email}, promoted to ${newTier}`,
+          metadata: {
+            targetTier: submission.targetTier,
+            newTier,
+            submissionUserId: submission.userId,
+          },
+          ...clientInfo,
+        }),
+      }),
     ]);
 
     await this.notifications.enqueueEmail({
@@ -241,7 +275,12 @@ export class KycService {
 
   // ── Admin: Decline KYC ───────────────────────────────────────────────────
 
-  async decline(submissionId: string, adminId: string, dto: DeclineKycDto) {
+  async decline(
+    submissionId: string,
+    adminId: string,
+    dto: DeclineKycDto,
+    clientInfo?: ClientInfo,
+  ) {
     const submission = await this.prisma.kycSubmission.findUnique({
       where: { id: submissionId },
       include: { user: true },
@@ -254,10 +293,16 @@ export class KycService {
       throw new ForbiddenException('You cannot decline your own KYC submission');
     }
 
-    // Permanent rejection once the user has exhausted all MAX_KYC_RESUBMISSIONS resubmissions.
+    // Permanent rejection once the user has exhausted all resubmissions allowed by policy.
     // resubmissionCount on the current submission equals how many prior resubmissions were done,
-    // so >= MAX_KYC_RESUBMISSIONS means this is the (MAX+1)-th attempt overall.
-    const isPermanent = submission.resubmissionCount >= MAX_KYC_RESUBMISSIONS;
+    // so >= maxResubmissions means this is the (max+1)-th attempt overall.
+    // Sourced from config (falling back to MAX_KYC_RESUBMISSIONS) so this policy can be
+    // tuned without a deploy, matching how MAX_CAMPAIGN_RESUBMISSIONS works.
+    const maxResubmissions = this.config.get<number>(
+      'MAX_KYC_RESUBMISSIONS',
+      MAX_KYC_RESUBMISSIONS,
+    );
+    const isPermanent = submission.resubmissionCount >= maxResubmissions;
     const newStatus = isPermanent ? KycStatus.PERMANENTLY_REJECTED : KycStatus.DECLINED;
 
     await this.prisma.kycSubmission.update({
@@ -278,7 +323,7 @@ export class KycService {
         targetTier: submission.targetTier,
         reason: dto.reason,
         canResubmit: !isPermanent,
-        resubmissionsLeft: isPermanent ? 0 : MAX_KYC_RESUBMISSIONS - submission.resubmissionCount,
+        resubmissionsLeft: isPermanent ? 0 : maxResubmissions - submission.resubmissionCount,
         dashboardUrl: `${this.config.get('APP_URL')}/dashboard`,
       },
     });
@@ -291,11 +336,23 @@ export class KycService {
         : 'KYC verification not approved',
       body: isPermanent
         ? `Your identity verification was permanently rejected. Reason: ${dto.reason}`
-        : `Your identity verification was not approved. Reason: ${dto.reason}${!isPermanent ? ` You have ${MAX_KYC_RESUBMISSIONS - submission.resubmissionCount} resubmission(s) remaining.` : ''}`,
+        : `Your identity verification was not approved. Reason: ${dto.reason}${!isPermanent ? ` You have ${maxResubmissions - submission.resubmissionCount} resubmission(s) remaining.` : ''}`,
       metadata: { submissionId, isPermanent, targetTier: submission.targetTier },
     });
 
     this.logger.log(`KYC ${newStatus}: submission=${submissionId}`);
+
+    await this.auditLogs.log({
+      actorId: adminId,
+      category: AuditCategory.KYC,
+      action: AUDIT_ACTIONS.KYC_DECLINED,
+      targetType: 'KycSubmission',
+      targetId: submissionId,
+      description: `Declined KYC for ${submission.user.email}: ${dto.reason}`,
+      metadata: { targetTier: submission.targetTier, isPermanent, reason: dto.reason },
+      ...clientInfo,
+    });
+
     return { message: `KYC ${isPermanent ? 'permanently rejected' : 'declined'}` };
   }
 }

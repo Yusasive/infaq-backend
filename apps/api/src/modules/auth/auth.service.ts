@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { User } from '@prisma/client';
+import { User, Gender, UserRole as PrismaUserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as OTPAuth from 'otpauth';
 import * as QRCode from 'qrcode';
@@ -16,6 +16,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { sanitizePlainText } from '../../common/utils/sanitize.util';
+import { isAdminRole } from '../../common/utils/role.util';
 import {
   hashSHA256,
   encrypt,
@@ -27,6 +29,10 @@ import { LoginDto } from './dto/login.dto';
 import { VerifyMfaDto } from './dto/mfa.dto';
 import { ForgotPasswordDto, ResetPasswordDto } from './dto/password.dto';
 import { JwtPayload, UserRole, EmailJobType } from '@infaq/types';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { AuditCategory, AuditStatus } from '@prisma/client';
 
 const BCRYPT_ROUNDS = 12;
 const RESET_TOKEN_TTL_SECONDS = 3600; // 1 hour
@@ -42,11 +48,12 @@ export class AuthService {
     private readonly redis: RedisService,
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Registration ──────────────────────────────────────────────────────────
 
-  async register(dto: RegisterDto): Promise<{ message: string }> {
+  async register(dto: RegisterDto, clientInfo?: ClientInfo): Promise<{ message: string }> {
     const existing = await this.prisma.user.findUnique({ where: { email: dto.email } });
     if (existing) throw new ConflictException('Email is already registered');
 
@@ -64,6 +71,16 @@ export class AuthService {
 
     await this.sendEmailVerification(user);
 
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_REGISTER,
+      description: `New account registered (${user.email})`,
+      ...clientInfo,
+    });
+
     return { message: 'Registration successful. Please verify your email.' };
   }
 
@@ -71,7 +88,7 @@ export class AuthService {
 
   async login(
     dto: LoginDto,
-    ip: string,
+    clientInfo: ClientInfo,
     res: { cookie: (name: string, value: string, opts: object) => void },
   ): Promise<
     { accessToken: string; user: Partial<User> } | { tempToken: string; mfaRequired: true }
@@ -79,23 +96,64 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
 
     if (!user || !user.passwordHash || !(await bcrypt.compare(dto.password, user.passwordHash))) {
+      await this.auditLogs.log({
+        actorId: user?.id,
+        actorEmail: dto.email,
+        actorRole: user?.role,
+        category: AuditCategory.AUTH,
+        action: AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+        status: AuditStatus.FAILURE,
+        description: `Login failed for ${dto.email}: invalid credentials`,
+        ...clientInfo,
+      });
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    if (user.deletedAt) throw new UnauthorizedException('Account has been deactivated');
+    if (user.deletedAt) {
+      await this.auditLogs.log({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        category: AuditCategory.AUTH,
+        action: AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+        status: AuditStatus.FAILURE,
+        description: `Login failed for ${dto.email}: account deactivated`,
+        ...clientInfo,
+      });
+      throw new UnauthorizedException('Account has been deactivated');
+    }
 
     // Email must be verified
     if (!user.emailVerified) {
+      await this.auditLogs.log({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        category: AuditCategory.AUTH,
+        action: AUDIT_ACTIONS.AUTH_LOGIN_FAILED,
+        status: AuditStatus.FAILURE,
+        description: `Login failed for ${dto.email}: email not verified`,
+        ...clientInfo,
+      });
       throw new UnauthorizedException('Please verify your email before logging in');
     }
 
     // Admin MFA flow
-    if ((user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) && user.mfaEnabled) {
+    if (isAdminRole(user.role) && user.mfaEnabled) {
       const jti = uuidv4();
       const tempToken = this.jwtService.sign(
         { sub: user.id, email: user.email, purpose: 'mfa_challenge', jti },
         { expiresIn: '5m', secret: this.config.getOrThrow('JWT_MFA_SECRET') },
       );
+      await this.auditLogs.log({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        category: AuditCategory.AUTH,
+        action: AUDIT_ACTIONS.AUTH_MFA_CHALLENGE_ISSUED,
+        description: `Password verified for ${user.email}, MFA challenge issued`,
+        ...clientInfo,
+      });
       return { tempToken, mfaRequired: true };
     }
 
@@ -107,6 +165,16 @@ export class AuthService {
     const { accessToken, refreshToken } = await this.issueTokenPair(user);
     this.setRefreshCookie(res, refreshToken, user.role);
 
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_LOGIN,
+      description: `${user.email} logged in`,
+      ...clientInfo,
+    });
+
     return {
       accessToken,
       user: this.sanitizeUser(user),
@@ -117,6 +185,7 @@ export class AuthService {
 
   async verifyMfa(
     dto: VerifyMfaDto,
+    clientInfo: ClientInfo,
     res: { cookie: (name: string, value: string, opts: object) => void },
   ): Promise<{ accessToken: string; user: Partial<User> }> {
     let payload: { sub: string; purpose: string; jti?: string };
@@ -171,6 +240,16 @@ export class AuthService {
           throw new UnauthorizedException('Too many failed MFA attempts. Please log in again.');
         }
       }
+      await this.auditLogs.log({
+        actorId: user.id,
+        actorEmail: user.email,
+        actorRole: user.role,
+        category: AuditCategory.AUTH,
+        action: AUDIT_ACTIONS.AUTH_MFA_VERIFY_FAILED,
+        status: AuditStatus.FAILURE,
+        description: `Invalid MFA code for ${user.email}`,
+        ...clientInfo,
+      });
       throw new UnauthorizedException('Invalid TOTP code');
     }
 
@@ -182,6 +261,16 @@ export class AuthService {
     const { accessToken, refreshToken } = await this.issueTokenPair(user);
     this.setRefreshCookie(res, refreshToken, user.role);
 
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_MFA_VERIFIED,
+      description: `${user.email} completed MFA and logged in`,
+      ...clientInfo,
+    });
+
     return { accessToken, user: this.sanitizeUser(user) };
   }
 
@@ -190,6 +279,7 @@ export class AuthService {
   async refreshToken(
     rawToken: string,
     res: { cookie: (name: string, value: string, opts: object) => void },
+    clientInfo?: ClientInfo,
   ): Promise<{ accessToken: string }> {
     const tokenHash = hashSHA256(rawToken);
     const stored = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
@@ -209,6 +299,16 @@ export class AuthService {
               loginUrl: `${this.config.get('APP_URL')}/login`,
             },
           });
+          await this.auditLogs.log({
+            actorId: victimUser.id,
+            actorEmail: victimUser.email,
+            actorRole: victimUser.role,
+            category: AuditCategory.AUTH,
+            action: AUDIT_ACTIONS.AUTH_TOKEN_THEFT_DETECTED,
+            status: AuditStatus.FAILURE,
+            description: `Expired refresh token reuse detected for ${victimUser.email} — all sessions invalidated`,
+            ...clientInfo,
+          });
         }
       }
       throw new UnauthorizedException('Invalid or expired refresh token');
@@ -223,6 +323,16 @@ export class AuthService {
     const { accessToken, refreshToken } = await this.issueTokenPair(user);
     this.setRefreshCookie(res, refreshToken, user.role);
 
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_TOKEN_REFRESHED,
+      description: `Access token refreshed for ${user.email}`,
+      ...clientInfo,
+    });
+
     return { accessToken };
   }
 
@@ -232,6 +342,7 @@ export class AuthService {
     jwtPayload: JwtPayload,
     rawRefreshToken: string | undefined,
     res: { clearCookie: (name: string, opts: object) => void },
+    clientInfo?: ClientInfo,
   ): Promise<{ message: string }> {
     // Blacklist access token JTI
     const expMs = (jwtPayload.exp ?? 0) - Math.floor(Date.now() / 1000);
@@ -247,12 +358,25 @@ export class AuthService {
 
     res.clearCookie('refresh_token', { httpOnly: true, secure: true, sameSite: 'strict' });
 
+    await this.auditLogs.log({
+      actorId: jwtPayload.sub,
+      actorEmail: jwtPayload.email,
+      actorRole: jwtPayload.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_LOGOUT,
+      description: `${jwtPayload.email} logged out`,
+      ...clientInfo,
+    });
+
     return { message: 'Logged out successfully' };
   }
 
   // ── Forgot Password ───────────────────────────────────────────────────────
 
-  async forgotPassword(dto: ForgotPasswordDto): Promise<{ message: string }> {
+  async forgotPassword(
+    dto: ForgotPasswordDto,
+    clientInfo?: ClientInfo,
+  ): Promise<{ message: string }> {
     const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
 
     // Always return success to prevent user enumeration
@@ -272,21 +396,44 @@ export class AuthService {
       },
     });
 
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_PASSWORD_FORGOT_REQUESTED,
+      description: `Password reset requested for ${user.email}`,
+      ...clientInfo,
+    });
+
     return { message };
   }
 
   // ── Reset Password ────────────────────────────────────────────────────────
 
-  async resetPassword(dto: ResetPasswordDto): Promise<{ message: string }> {
+  async resetPassword(
+    dto: ResetPasswordDto,
+    clientInfo?: ClientInfo,
+  ): Promise<{ message: string }> {
     const userId = await this.redis.get(`reset:${dto.token}`);
     if (!userId) throw new BadRequestException('Reset token is invalid or has expired');
 
     const passwordHash = await bcrypt.hash(dto.newPassword, BCRYPT_ROUNDS);
-    await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
+    const user = await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
     await this.redis.del(`reset:${dto.token}`);
 
     // Invalidate all existing sessions
     await this.invalidateAllUserTokens(userId);
+
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_PASSWORD_RESET,
+      description: `Password reset via email token for ${user.email}`,
+      ...clientInfo,
+    });
 
     return { message: 'Password reset successfully. Please log in again.' };
   }
@@ -378,7 +525,7 @@ export class AuthService {
     return { qrCode, secret: secretBase32 };
   }
 
-  async confirmMfa(userId: string, totpCode: string): Promise<void> {
+  async confirmMfa(userId: string, totpCode: string, clientInfo?: ClientInfo): Promise<void> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     if (!user.mfaSecret) throw new BadRequestException('MFA setup not initiated');
 
@@ -400,6 +547,16 @@ export class AuthService {
       throw new BadRequestException('Invalid TOTP code. Please scan the QR code again.');
 
     await this.prisma.user.update({ where: { id: userId }, data: { mfaEnabled: true } });
+
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_MFA_CONFIRMED,
+      description: `MFA enabled for ${user.email}`,
+      ...clientInfo,
+    });
   }
 
   // ── Private Helpers ───────────────────────────────────────────────────────
@@ -421,8 +578,7 @@ export class AuthService {
 
     const rawRefreshToken = generateSecureToken();
     const tokenHash = hashSHA256(rawRefreshToken);
-    const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
-    const refreshTtl = isAdmin
+    const refreshTtl = isAdminRole(user.role)
       ? 8 * 60 * 60 * 1000 // 8 hours
       : 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -452,10 +608,9 @@ export class AuthService {
   private setRefreshCookie(
     res: { cookie: (name: string, value: string, opts: object) => void },
     token: string,
-    role: string,
+    role: PrismaUserRole,
   ) {
-    const isAdmin = role === UserRole.ADMIN || role === UserRole.SUPER_ADMIN;
-    const maxAge = isAdmin ? 8 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+    const maxAge = isAdminRole(role) ? 8 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
 
     res.cookie('refresh_token', token, {
       httpOnly: true,
@@ -504,11 +659,26 @@ export class AuthService {
 
   async updateProfile(
     userId: string,
-    data: { firstName?: string; lastName?: string },
+    data: {
+      firstName?: string;
+      lastName?: string;
+      phone?: string;
+      avatarUrl?: string;
+      bio?: string;
+      dateOfBirth?: string;
+      gender?: Gender;
+      country?: string;
+      city?: string;
+    },
   ): Promise<Partial<User>> {
+    const { dateOfBirth, bio, ...rest } = data;
     const user = await this.prisma.user.update({
       where: { id: userId },
-      data,
+      data: {
+        ...rest,
+        ...(bio !== undefined ? { bio: sanitizePlainText(bio) } : {}),
+        ...(dateOfBirth ? { dateOfBirth: new Date(dateOfBirth) } : {}),
+      },
     });
     return this.sanitizeUser(user);
   }
@@ -517,6 +687,7 @@ export class AuthService {
     userId: string,
     currentPassword: string,
     newPassword: string,
+    clientInfo?: ClientInfo,
   ): Promise<{ message: string }> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
     const valid = await bcrypt.compare(currentPassword, user.passwordHash ?? '');
@@ -524,6 +695,17 @@ export class AuthService {
     const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
     await this.prisma.user.update({ where: { id: userId }, data: { passwordHash } });
     await this.invalidateAllUserTokens(userId);
+
+    await this.auditLogs.log({
+      actorId: user.id,
+      actorEmail: user.email,
+      actorRole: user.role,
+      category: AuditCategory.AUTH,
+      action: AUDIT_ACTIONS.AUTH_PASSWORD_CHANGED,
+      description: `Password changed by ${user.email}`,
+      ...clientInfo,
+    });
+
     return { message: 'Password changed successfully' };
   }
 }

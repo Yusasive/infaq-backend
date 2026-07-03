@@ -174,3 +174,34 @@ Export the donor list for a campaign as a CSV file.
 ```
 Content-Disposition: attachment; filename="donors-<id>.csv"
 ```
+
+---
+
+## User management (SUPER_ADMIN only)
+
+See [rbac.md](./rbac.md) for the full role model.
+
+### PATCH `/admin/users/:userId/role`
+
+Change a user's role.
+
+**Request Body**
+
+| Field  | Type                                 | Required |
+| ------ | ------------------------------------ | -------- |
+| `role` | enum `DONOR`, `ADMIN`, `SUPER_ADMIN` | true     |
+
+Immediately invalidates all of the target user's existing sessions/tokens — they must log in
+again. Rejects changing your own role or demoting/deactivating the last active `SUPER_ADMIN`.
+
+---
+
+### POST `/admin/users/:userId/deactivate`
+
+Soft-deletes the target user's account (`deletedAt`) and invalidates their sessions/tokens.
+
+---
+
+### POST `/admin/users/:userId/reactivate`
+
+Clears `deletedAt` on a previously deactivated account.

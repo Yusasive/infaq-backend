@@ -84,6 +84,7 @@ export enum RecurringStatus {
 
 export enum WithdrawalStatus {
   PENDING = 'PENDING',
+  PROCESSING = 'PROCESSING',
   APPROVED = 'APPROVED',
   REJECTED = 'REJECTED',
   DISBURSED = 'DISBURSED',
@@ -112,6 +113,8 @@ export enum EmailJobType {
   KYC_DECLINED = 'KYC_DECLINED',
   KYC_PERMANENTLY_REJECTED = 'KYC_PERMANENTLY_REJECTED',
   ADMIN_INVITE = 'ADMIN_INVITE',
+  CONTACT_RECEIVED = 'CONTACT_RECEIVED',
+  CONTACT_REPLY = 'CONTACT_REPLY',
 }
 
 // ─── Shared Interfaces ─────────────────────────────────────────────────────────

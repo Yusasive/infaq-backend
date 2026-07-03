@@ -21,10 +21,11 @@ import { KycService } from './kyc.service';
 import { SubmitKycDto, DeclineKycDto } from './dto/kyc.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { IsCampaignerGuard } from '../auth/guards/is-campaigner.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { UserRole, JwtPayload } from '@infaq/types';
 
 // ── Campaigner routes ─────────────────────────────────────────────────────────
@@ -40,8 +41,12 @@ export class KycController {
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Submit a KYC application (campaigner)' })
   @ApiCreatedResponse()
-  submit(@CurrentUser() user: JwtPayload, @Body() dto: SubmitKycDto) {
-    return this.kycService.submit(user.sub, dto);
+  submit(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: SubmitKycDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.kycService.submit(user.sub, dto, clientInfo);
   }
 
   @Get('status')
@@ -56,7 +61,7 @@ export class KycController {
 
 @ApiTags('Admin')
 @Controller('admin/kyc')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminKycController {
@@ -80,15 +85,24 @@ export class AdminKycController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Approve a KYC submission and upgrade campaigner tier' })
   @ApiOkResponse()
-  approve(@Param('id') id: string, @CurrentUser() admin: JwtPayload) {
-    return this.kycService.approve(id, admin.sub);
+  approve(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.kycService.approve(id, admin.sub, clientInfo);
   }
 
   @Post(':id/decline')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Decline a KYC submission with a reason' })
   @ApiOkResponse()
-  decline(@Param('id') id: string, @CurrentUser() admin: JwtPayload, @Body() dto: DeclineKycDto) {
-    return this.kycService.decline(id, admin.sub, dto);
+  decline(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @Body() dto: DeclineKycDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.kycService.decline(id, admin.sub, dto, clientInfo);
   }
 }
