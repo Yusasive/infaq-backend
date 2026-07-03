@@ -21,7 +21,7 @@ import { KycService } from './kyc.service';
 import { SubmitKycDto, DeclineKycDto } from './dto/kyc.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { IsCampaignerGuard } from '../auth/guards/is-campaigner.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -61,7 +61,7 @@ export class KycController {
 
 @ApiTags('Admin')
 @Controller('admin/kyc')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminKycController {

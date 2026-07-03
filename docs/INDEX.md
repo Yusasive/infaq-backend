@@ -22,6 +22,7 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | File                                                   | Description                                   |
 | ------------------------------------------------------ | --------------------------------------------- |
 | [auth.md](./auth.md)                                   | Registration, login, MFA, tokens, profile     |
+| [rbac.md](./rbac.md)                                   | Roles, guard chain, permission matrix         |
 | [campaigns.md](./campaigns.md)                         | Campaign CRUD, submission, milestones         |
 | [donations.md](./donations.md)                         | Initiate donations, receipts, recurring plans |
 | [payments.md](./payments.md)                           | Paystack webhook receiver                     |

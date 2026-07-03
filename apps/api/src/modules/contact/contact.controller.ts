@@ -25,7 +25,7 @@ import { ContactService } from './contact.service';
 import { CreateContactDto, ReplyContactDto } from './dto/contact.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -66,7 +66,7 @@ export class ContactController {
 
 @ApiTags('Admin')
 @Controller('admin/contact')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminContactController {

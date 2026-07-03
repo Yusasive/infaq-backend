@@ -5,13 +5,13 @@ import { AuditLogsService } from './audit-logs.service';
 import { AdminAuditLogQueryDto } from './dto/query-audit-log.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { UserRole } from '@infaq/types';
 
 @ApiTags('Audit Logs')
 @Controller('admin/audit-logs')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminAuditLogsController {

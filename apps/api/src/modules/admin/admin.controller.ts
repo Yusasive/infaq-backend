@@ -37,10 +37,11 @@ import {
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
 import { QueryUsersDto } from './dto/query-users.dto';
+import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
-import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
+import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
@@ -48,7 +49,7 @@ import { UserRole, JwtPayload } from '@infaq/types';
 
 @ApiTags('Admin')
 @Controller('admin')
-@UseGuards(JwtAuthGuard, AdminMfaGuard, RolesGuard)
+@UseGuards(JwtAuthGuard, AdminIdentityGuard, RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.SUPER_ADMIN)
 @ApiBearerAuth('access-token')
 export class AdminController {
@@ -532,6 +533,54 @@ export class AdminController {
     return this.adminService
       .resetAdminMfa(userId, user, clientInfo)
       .then(() => ({ message: 'MFA has been reset. User must re-enrol.' }));
+  }
+
+  // ── SUPER_ADMIN: role change, deactivation, reactivation ──────────────────
+
+  @Patch('users/:userId/role')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: "Change a user's role (SUPER_ADMIN only)" })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'Role updated' } } } })
+  updateUserRole(
+    @Param('userId') userId: string,
+    @Body() dto: UpdateUserRoleDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .updateUserRole(userId, dto.role, user, clientInfo)
+      .then(() => ({ message: 'Role updated. User must log in again.' }));
+  }
+
+  @Post('users/:userId/deactivate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Deactivate a user account (SUPER_ADMIN only)' })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'User deactivated' } } } })
+  deactivateUser(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .deactivateUser(userId, user, clientInfo)
+      .then(() => ({ message: 'User has been deactivated.' }));
+  }
+
+  @Post('users/:userId/reactivate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({ summary: 'Reactivate a deactivated user account (SUPER_ADMIN only)' })
+  @ApiOkResponse({ schema: { example: { success: true, data: { message: 'User reactivated' } } } })
+  reactivateUser(
+    @Param('userId') userId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .reactivateUser(userId, user, clientInfo)
+      .then(() => ({ message: 'User has been reactivated.' }));
   }
 
   // ── Paystack reconciliation ───────────────────────────────────────────────

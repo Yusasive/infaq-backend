@@ -417,6 +417,129 @@ export class AdminService {
     });
   }
 
+  // ── SUPER_ADMIN: role change, deactivation, reactivation ──────────────────
+  //
+  // These are the only mutations that touch User.role/deletedAt, so they're
+  // the only places that need to fence out the target's existing tokens.
+
+  private async assertNotLastSuperAdmin(excludeUserId: string): Promise<void> {
+    const remaining = await this.prisma.user.count({
+      where: { role: UserRole.SUPER_ADMIN, deletedAt: null, id: { not: excludeUserId } },
+    });
+    if (remaining === 0) {
+      throw new BadRequestException('Cannot remove the last active SUPER_ADMIN');
+    }
+  }
+
+  async updateUserRole(
+    targetUserId: string,
+    newRole: UserRole,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can change a user role');
+    }
+    if (targetUserId === actor.sub) {
+      throw new BadRequestException('Cannot change your own role');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.role === newRole) {
+      throw new BadRequestException(`User already has role ${newRole}`);
+    }
+    if (target.role === UserRole.SUPER_ADMIN) {
+      await this.assertNotLastSuperAdmin(targetUserId);
+    }
+
+    await this.prisma.user.update({ where: { id: targetUserId }, data: { role: newRole } });
+    await this.authService.invalidateAllUserTokens(targetUserId);
+
+    this.logger.warn(
+      `Role of ${target.email} changed from ${target.role} to ${newRole} by SUPER_ADMIN actor`,
+    );
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_ROLE_CHANGED,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `Changed role of ${target.email} from ${target.role} to ${newRole}`,
+      ...clientInfo,
+    });
+  }
+
+  async deactivateUser(
+    targetUserId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can deactivate a user');
+    }
+    if (targetUserId === actor.sub) {
+      throw new BadRequestException('Cannot deactivate your own account');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.deletedAt) throw new BadRequestException('User is already deactivated');
+    if (target.role === UserRole.SUPER_ADMIN) {
+      await this.assertNotLastSuperAdmin(targetUserId);
+    }
+
+    await this.prisma.user.update({
+      where: { id: targetUserId },
+      data: { deletedAt: new Date() },
+    });
+    await this.authService.invalidateAllUserTokens(targetUserId);
+
+    this.logger.warn(`User ${target.email} deactivated by SUPER_ADMIN actor`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_USER_DEACTIVATED,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `Deactivated user ${target.email}`,
+      ...clientInfo,
+    });
+  }
+
+  async reactivateUser(
+    targetUserId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can reactivate a user');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+    if (!target.deletedAt) throw new BadRequestException('User is not deactivated');
+
+    await this.prisma.user.update({ where: { id: targetUserId }, data: { deletedAt: null } });
+
+    this.logger.warn(`User ${target.email} reactivated by SUPER_ADMIN actor`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_USER_REACTIVATED,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `Reactivated user ${target.email}`,
+      ...clientInfo,
+    });
+  }
+
   // ── User directory (list & detail) ────────────────────────────────────────
   //
   // Read-only views for ADMIN + SUPER_ADMIN. Field selection is explicit

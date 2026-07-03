@@ -150,7 +150,7 @@ export class WithdrawalsService {
 
     // Notify SUPER_ADMIN
     const superAdmins = await this.prisma.user.findMany({
-      where: { role: 'SUPER_ADMIN', deletedAt: null },
+      where: { role: UserRole.SUPER_ADMIN, deletedAt: null },
     });
 
     await this.notifications.enqueueEmailBatch(
@@ -196,7 +196,7 @@ export class WithdrawalsService {
   async approve(
     withdrawalId: string,
     actorId: string,
-    actorRole: string,
+    actorRole: UserRole,
     dto: ApproveWithdrawalDto,
     clientInfo?: ClientInfo,
   ) {

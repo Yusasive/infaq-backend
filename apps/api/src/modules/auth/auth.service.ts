@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { User, Gender } from '@prisma/client';
+import { User, Gender, UserRole as PrismaUserRole } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as OTPAuth from 'otpauth';
 import * as QRCode from 'qrcode';
@@ -17,6 +17,7 @@ import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { sanitizePlainText } from '../../common/utils/sanitize.util';
+import { isAdminRole } from '../../common/utils/role.util';
 import {
   hashSHA256,
   encrypt,
@@ -138,7 +139,7 @@ export class AuthService {
     }
 
     // Admin MFA flow
-    if ((user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN) && user.mfaEnabled) {
+    if (isAdminRole(user.role) && user.mfaEnabled) {
       const jti = uuidv4();
       const tempToken = this.jwtService.sign(
         { sub: user.id, email: user.email, purpose: 'mfa_challenge', jti },
@@ -577,8 +578,7 @@ export class AuthService {
 
     const rawRefreshToken = generateSecureToken();
     const tokenHash = hashSHA256(rawRefreshToken);
-    const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
-    const refreshTtl = isAdmin
+    const refreshTtl = isAdminRole(user.role)
       ? 8 * 60 * 60 * 1000 // 8 hours
       : 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -608,10 +608,9 @@ export class AuthService {
   private setRefreshCookie(
     res: { cookie: (name: string, value: string, opts: object) => void },
     token: string,
-    role: string,
+    role: PrismaUserRole,
   ) {
-    const isAdmin = role === UserRole.ADMIN || role === UserRole.SUPER_ADMIN;
-    const maxAge = isAdmin ? 8 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
+    const maxAge = isAdminRole(role) ? 8 * 60 * 60 * 1000 : 7 * 24 * 60 * 60 * 1000;
 
     res.cookie('refresh_token', token, {
       httpOnly: true,

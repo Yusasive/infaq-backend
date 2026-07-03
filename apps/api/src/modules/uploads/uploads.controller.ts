@@ -14,7 +14,8 @@ import { CloudinaryService } from '../../common/services/cloudinary.service';
 import { PrismaService } from '../../common/services/prisma.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { JwtPayload, UserRole } from '@infaq/types';
+import { isAdminRole } from '../../common/utils/role.util';
+import { JwtPayload } from '@infaq/types';
 
 class SignedUrlRequestDto {
   @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc'] })
@@ -56,7 +57,29 @@ export class UploadsController {
     },
   })
   async getSignedUrl(@Body() dto: SignedUrlRequestDto, @CurrentUser() user: JwtPayload) {
-    const isAdmin = user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN;
+    await this.assertCanUpload(dto, user);
+
+    const folderMap = {
+      cover: 'campaigns/covers',
+      update: 'campaigns/updates',
+      document: 'campaigns/documents/private',
+      kyc: 'kyc/documents/private',
+    };
+
+    return this.cloudinary.generateSignedUploadUrl(
+      folderMap[dto.type],
+      undefined,
+      dto.type === 'kyc' || dto.type === 'document' ? 'raw' : 'image',
+    );
+  }
+
+  // Authorization here depends on the request body's `type`/`campaignId`, not just
+  // the caller's role, so a binary RolesGuard-style gate doesn't fit — this stays
+  // a controller method (needs `this.prisma` for the ownership lookup) rather than
+  // a standalone guard, but is pulled out of the handler so it's independently
+  // readable and testable.
+  private async assertCanUpload(dto: SignedUrlRequestDto, user: JwtPayload): Promise<void> {
+    const isAdmin = isAdminRole(user.role);
 
     // KYC uploads are restricted to campaigners and admins; no campaignId needed
     if (dto.type === 'kyc') {
@@ -81,18 +104,5 @@ export class UploadsController {
     } else if (dto.type !== 'cover' && !dto.campaignId && !isAdmin) {
       throw new BadRequestException('campaignId is required for document and update uploads');
     }
-
-    const folderMap = {
-      cover: 'campaigns/covers',
-      update: 'campaigns/updates',
-      document: 'campaigns/documents/private',
-      kyc: 'kyc/documents/private',
-    };
-
-    return this.cloudinary.generateSignedUploadUrl(
-      folderMap[dto.type],
-      undefined,
-      dto.type === 'kyc' || dto.type === 'document' ? 'raw' : 'image',
-    );
   }
 }
