@@ -6,7 +6,7 @@ import * as path from 'path';
 import * as nodemailer from 'nodemailer';
 import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { ConfigService } from '@nestjs/config';
-import { EmailJob, EmailJobType } from '@infaq/types';
+import { EmailJob, EmailJobType, UserRole } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue.constants';
 import { DlqJob } from './dlq.processor';
 
@@ -685,12 +685,12 @@ export class EmailProcessor extends WorkerHost {
 
       case EmailJobType.ADMIN_INVITE:
         return {
-          subject: `You've been invited to join infaq.ng as ${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}`,
+          subject: `You've been invited to join infaq.ng as ${p.role === UserRole.SUPER_ADMIN ? 'Super Admin' : 'Admin'}`,
           html: this.buildEmail({
             heading: "You've been invited to infaq.ng Admin",
             greeting: `As-salamu Alaykum, ${p.name}.`,
             paragraphs: [
-              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === 'SUPER_ADMIN' ? 'Super Admin' : 'Admin'}</strong>.`,
+              `You have been invited to join the <strong>infaq.ng</strong> platform as a <strong>${p.role === UserRole.SUPER_ADMIN ? 'Super Admin' : 'Admin'}</strong>.`,
               `To activate your account, click the button below to set your password. This invitation link expires in <strong>${p.expiresInHours ?? 72} hours</strong>.`,
             ],
             infoRows: [{ label: 'Your email', value: p.email }],

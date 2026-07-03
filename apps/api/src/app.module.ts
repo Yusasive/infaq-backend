@@ -1,4 +1,5 @@
 import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -22,6 +23,9 @@ import { HealthModule } from './modules/health/health.module';
 import { PrismaService } from './common/services/prisma.service';
 import { RedisService } from './common/services/redis.service';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
+import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
+import { RolesGuard } from './modules/auth/guards/roles.guard';
+import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
 
 @Module({
   controllers: [AppController],
@@ -100,7 +104,18 @@ import { CorrelationIdMiddleware } from './common/middleware/correlation-id.midd
     UploadsModule,
     HealthModule,
   ],
-  providers: [PrismaService, RedisService],
+  providers: [
+    PrismaService,
+    RedisService,
+    // Fail-closed by default: every route requires a valid JWT + admin identity
+    // re-validation unless explicitly opted out with @Public(), instead of relying
+    // on every controller remembering to add @UseGuards(...). Order matters — Nest
+    // runs multiple APP_GUARDs in registration order, and RolesGuard/AdminIdentityGuard
+    // both read `request.user`, which JwtAuthGuard must set first.
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_GUARD, useClass: AdminIdentityGuard },
+  ],
   exports: [PrismaService, RedisService],
 })
 export class AppModule implements NestModule {

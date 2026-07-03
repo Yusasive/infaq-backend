@@ -92,7 +92,7 @@ export class KycService {
     // Notify all admins
     const admins = await this.prisma.user.findMany({
       where: {
-        role: { in: [UserRole.ADMIN as any, UserRole.SUPER_ADMIN as any] },
+        role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] },
         deletedAt: null,
       },
     });

@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { mockDeep, DeepMockProxy } from 'vitest-mock-extended';
 import { BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { WithdrawalStatus, UserRole as PrismaUserRole } from '@prisma/client';
+import { WithdrawalStatus } from '@prisma/client';
+import { UserRole } from '@infaq/types';
 
 import { WithdrawalsService } from '../withdrawals.service';
 import { PrismaService } from '../../../common/services/prisma.service';
@@ -71,7 +72,7 @@ describe('WithdrawalsService concurrency guards', () => {
         status: WithdrawalStatus.APPROVED,
       });
 
-      await service.approve(WITHDRAWAL_ID, ACTOR_ID, PrismaUserRole.SUPER_ADMIN, {});
+      await service.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {});
 
       expect(prisma.withdrawal.updateMany).toHaveBeenCalledWith({
         where: { id: WITHDRAWAL_ID, status: WithdrawalStatus.PENDING },
@@ -87,7 +88,7 @@ describe('WithdrawalsService concurrency guards', () => {
       (prisma.withdrawal.updateMany as any).mockResolvedValue({ count: 0 });
 
       await expect(
-        service.approve(WITHDRAWAL_ID, ACTOR_ID, PrismaUserRole.SUPER_ADMIN, {}),
+        service.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {}),
       ).rejects.toThrow(BadRequestException);
     });
 
@@ -109,9 +110,9 @@ describe('WithdrawalsService concurrency guards', () => {
         mockDeep<AuditLogsService>(),
       );
 
-      await expect(
-        svc.approve(WITHDRAWAL_ID, ACTOR_ID, PrismaUserRole.SUPER_ADMIN, {}),
-      ).rejects.toThrow(BadRequestException);
+      await expect(svc.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {})).rejects.toThrow(
+        BadRequestException,
+      );
 
       expect(paystack.updateSubaccount).not.toHaveBeenCalled();
       expect(paystack.initiateTransfer).not.toHaveBeenCalled();
@@ -137,9 +138,9 @@ describe('WithdrawalsService concurrency guards', () => {
         mockDeep<AuditLogsService>(),
       );
 
-      await expect(
-        svc.approve(WITHDRAWAL_ID, ACTOR_ID, PrismaUserRole.SUPER_ADMIN, {}),
-      ).rejects.toThrow('Paystack down');
+      await expect(svc.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {})).rejects.toThrow(
+        'Paystack down',
+      );
 
       expect(prisma.withdrawal.updateMany).toHaveBeenCalledWith({
         where: { id: WITHDRAWAL_ID, status: WithdrawalStatus.PROCESSING },
@@ -168,7 +169,7 @@ describe('WithdrawalsService concurrency guards', () => {
       );
 
       await expect(
-        svc.approve(WITHDRAWAL_ID, ACTOR_ID, PrismaUserRole.SUPER_ADMIN, {}),
+        svc.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {}),
       ).rejects.toThrow();
 
       expect(prisma.withdrawal.update).not.toHaveBeenCalled();
