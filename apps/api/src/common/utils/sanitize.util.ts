@@ -1,5 +1,14 @@
 import DOMPurify from 'isomorphic-dompurify';
 
+// For fields that are plain text by design (ticket/contact subjects &
+// bodies, user bio) rather than rich-text editor content — strips all
+// markup instead of allowing the rich-content tag subset below, so the
+// stored value can never carry HTML regardless of how a future consumer
+// renders it.
+export function sanitizePlainText(text: string): string {
+  return DOMPurify.sanitize(text, { ALLOWED_TAGS: [], ALLOWED_ATTR: [] });
+}
+
 export function sanitizeHtml(html: string): string {
   return DOMPurify.sanitize(html, {
     ALLOWED_TAGS: [

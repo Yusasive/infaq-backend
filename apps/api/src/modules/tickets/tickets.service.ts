@@ -5,20 +5,27 @@ import {
   ForbiddenException,
   Logger,
 } from '@nestjs/common';
-import { TicketStatus, TicketCategory } from '@prisma/client';
+import { TicketStatus, TicketCategory, AuditCategory } from '@prisma/client';
 import { PrismaService } from '../../common/services/prisma.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { sanitizePlainText } from '../../common/utils/sanitize.util';
 import { CreateTicketDto, ResolveTicketDto } from './dto/ticket.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
 @Injectable()
 export class TicketsService {
   private readonly logger = new Logger(TicketsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditLogs: AuditLogsService,
+  ) {}
 
   // ── User: raise a ticket ──────────────────────────────────────────────────
 
-  async create(userId: string, dto: CreateTicketDto) {
+  async create(userId: string, dto: CreateTicketDto, clientInfo?: ClientInfo) {
     if (dto.category === TicketCategory.REFUND && !dto.donationId) {
       throw new BadRequestException('donationId is required for REFUND tickets');
     }
@@ -32,17 +39,32 @@ export class TicketsService {
       }
     }
 
+    const subject = sanitizePlainText(dto.subject);
+    const description = sanitizePlainText(dto.description);
+
     const ticket = await this.prisma.supportTicket.create({
       data: {
         userId,
         category: dto.category,
-        subject: dto.subject,
-        description: dto.description,
+        subject,
+        description,
         donationId: dto.donationId ?? null,
       },
     });
 
     this.logger.log(`Ticket created: id=${ticket.id} userId=${userId} category=${dto.category}`);
+
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.TICKET,
+      action: AUDIT_ACTIONS.TICKET_CREATED,
+      targetType: 'SupportTicket',
+      targetId: ticket.id,
+      description: `Raised a ${dto.category} ticket: "${subject}"`,
+      metadata: { category: dto.category, donationId: dto.donationId },
+      ...clientInfo,
+    });
+
     return ticket;
   }
 
@@ -123,22 +145,34 @@ export class TicketsService {
 
   // ── Admin: mark in review ─────────────────────────────────────────────────
 
-  async markInReview(ticketId: string, adminId: string) {
+  async markInReview(ticketId: string, adminId: string, clientInfo?: ClientInfo) {
     const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('Ticket not found');
     if (ticket.status !== TicketStatus.OPEN) {
       throw new BadRequestException(`Cannot review a ticket with status ${ticket.status}`);
     }
 
-    return this.prisma.supportTicket.update({
+    const updated = await this.prisma.supportTicket.update({
       where: { id: ticketId },
       data: { status: TicketStatus.IN_REVIEW, resolvedById: adminId },
     });
+
+    await this.auditLogs.log({
+      actorId: adminId,
+      category: AuditCategory.TICKET,
+      action: AUDIT_ACTIONS.TICKET_IN_REVIEW,
+      targetType: 'SupportTicket',
+      targetId: ticketId,
+      description: `Marked ticket "${ticket.subject}" as IN_REVIEW`,
+      ...clientInfo,
+    });
+
+    return updated;
   }
 
   // ── Admin: resolve ────────────────────────────────────────────────────────
 
-  async resolve(ticketId: string, adminId: string, dto: ResolveTicketDto) {
+  async resolve(ticketId: string, adminId: string, dto: ResolveTicketDto, clientInfo?: ClientInfo) {
     const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('Ticket not found');
     if (ticket.status === TicketStatus.RESOLVED || ticket.status === TicketStatus.CLOSED) {
@@ -156,12 +190,24 @@ export class TicketsService {
     });
 
     this.logger.log(`Ticket resolved: id=${ticketId} adminId=${adminId}`);
+
+    await this.auditLogs.log({
+      actorId: adminId,
+      category: AuditCategory.TICKET,
+      action: AUDIT_ACTIONS.TICKET_RESOLVED,
+      targetType: 'SupportTicket',
+      targetId: ticketId,
+      description: `Resolved ticket "${ticket.subject}": ${dto.resolution}`,
+      metadata: { resolution: dto.resolution },
+      ...clientInfo,
+    });
+
     return updated;
   }
 
   // ── Admin: close ──────────────────────────────────────────────────────────
 
-  async close(ticketId: string, adminId: string) {
+  async close(ticketId: string, adminId: string, clientInfo?: ClientInfo) {
     const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('Ticket not found');
     if (ticket.status === TicketStatus.CLOSED) {
@@ -174,6 +220,17 @@ export class TicketsService {
     });
 
     this.logger.log(`Ticket closed: id=${ticketId} adminId=${adminId}`);
+
+    await this.auditLogs.log({
+      actorId: adminId,
+      category: AuditCategory.TICKET,
+      action: AUDIT_ACTIONS.TICKET_CLOSED,
+      targetType: 'SupportTicket',
+      targetId: ticketId,
+      description: `Closed ticket "${ticket.subject}"`,
+      ...clientInfo,
+    });
+
     return updated;
   }
 }

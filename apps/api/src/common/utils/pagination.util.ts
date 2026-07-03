@@ -15,8 +15,8 @@ export interface PaginatedResult<T> {
 }
 
 export function paginate(page: number, limit: number): { skip: number; take: number } {
-  const safePage = Math.max(1, page);
-  const safeLimit = Math.min(Math.max(1, limit), 100);
+  const safePage = Math.max(1, Number.isFinite(page) ? page : 1);
+  const safeLimit = Math.min(Math.max(1, Number.isFinite(limit) ? limit : 20), 100);
   return {
     skip: (safePage - 1) * safeLimit,
     take: safeLimit,

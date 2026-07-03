@@ -84,6 +84,7 @@ export enum RecurringStatus {
 
 export enum WithdrawalStatus {
   PENDING = 'PENDING',
+  PROCESSING = 'PROCESSING',
   APPROVED = 'APPROVED',
   REJECTED = 'REJECTED',
   DISBURSED = 'DISBURSED',

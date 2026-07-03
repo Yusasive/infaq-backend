@@ -96,6 +96,7 @@ enum RecurringStatus {
 
 enum WithdrawalStatus {
   PENDING
+  PROCESSING
   APPROVED
   REJECTED
   DISBURSED
@@ -170,6 +171,23 @@ enum TicketStatus {
   CLOSED
 }
 
+enum AuditCategory {
+  AUTH
+  ADMIN
+  CAMPAIGN
+  DONATION
+  WITHDRAWAL
+  KYC
+  TICKET
+  CONTACT
+  NOTIFICATION
+}
+
+enum AuditStatus {
+  SUCCESS
+  FAILURE
+}
+
 // ─── Models ───────────────────────────────────────────────────────────────────
 
 model User {
@@ -209,6 +227,7 @@ model User {
   supportTickets          SupportTicket[]
   ticketResolutions       SupportTicket[]          @relation("TicketResolver")
   contactReplies          ContactMessage[]         @relation("ContactReplier")
+  auditLogs               AuditLog[]
 
   @@index([email])
   @@index([role])
@@ -243,8 +262,9 @@ model Campaign {
   reviewedById    String?
   reviewedAt      DateTime?
   rejectionReason String?
+  // Cap is MAX_CAMPAIGN_RESUBMISSIONS (config, default 3) — no per-row max column;
+  // mirrors KycSubmission.resubmissionCount / MAX_KYC_RESUBMISSIONS.
   resubmissionCount Int            @default(0)
-  maxResubmissions  Int            @default(3)
 
   verifiedAt     DateTime?
   verifiedById   String?
@@ -547,5 +567,31 @@ model ContactMessage {
   repliedBy User? @relation("ContactReplier", fields: [repliedById], references: [id])
 
   @@index([status])
+  @@index([createdAt])
+}
+
+model AuditLog {
+  id          String        @id @default(cuid())
+  actorId     String?
+  actorEmail  String?
+  actorRole   UserRole?
+  category    AuditCategory
+  action      String
+  status      AuditStatus   @default(SUCCESS)
+  targetType  String?
+  targetId    String?
+  description String
+  metadata    Json?
+  ipAddress   String?
+  userAgent   String?
+  requestId   String?
+  createdAt   DateTime      @default(now())
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([actorId])
+  @@index([category])
+  @@index([action])
+  @@index([targetType, targetId])
   @@index([createdAt])
 }

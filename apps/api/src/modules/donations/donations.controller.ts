@@ -32,6 +32,7 @@ import { InitiateDonationDto } from './dto/initiate-donation.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { IdempotencyInterceptor } from '../../common/interceptors/idempotency.interceptor';
 import { JwtPayload } from '@infaq/types';
@@ -361,7 +362,8 @@ export class DonationsController {
   upsertNotificationPreference(
     @CurrentUser() user: JwtPayload,
     @Body() dto: UpsertNotificationPreferenceDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.donationsService.upsertNotificationPreference(user.sub, dto);
+    return this.donationsService.upsertNotificationPreference(user.sub, dto, clientInfo);
   }
 }

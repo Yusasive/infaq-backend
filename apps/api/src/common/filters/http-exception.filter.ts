@@ -15,7 +15,8 @@ export class HttpExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
-    const request = ctx.getRequest<Request>();
+    const request = ctx.getRequest<Request & { correlationId?: string }>();
+    const tag = request.correlationId ? ` [cid:${request.correlationId}]` : '';
 
     let statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
     let message = 'Internal server error';
@@ -36,21 +37,21 @@ export class HttpExceptionFilter implements ExceptionFilter {
         code = (res.code as string) || this.statusToCode(statusCode);
       }
     } else if (exception instanceof Error) {
-      this.logger.error(`Unhandled error: ${exception.message}`, exception.stack);
+      this.logger.error(`Unhandled error: ${exception.message}${tag}`, exception.stack);
       message = 'Internal server error';
       statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
       code = 'INTERNAL_ERROR';
     } else {
-      this.logger.error('Unknown exception type:', exception);
+      this.logger.error(`Unknown exception type:${tag}`, exception);
       message = 'Internal server error';
       statusCode = HttpStatus.INTERNAL_SERVER_ERROR;
       code = 'INTERNAL_ERROR';
     }
 
     if (statusCode >= 500) {
-      this.logger.error(`[${request.method}] ${request.url} - ${statusCode}: ${message}`);
+      this.logger.error(`[${request.method}] ${request.url} - ${statusCode}: ${message}${tag}`);
     } else {
-      this.logger.warn(`[${request.method}] ${request.url} - ${statusCode}: ${message}`);
+      this.logger.warn(`[${request.method}] ${request.url} - ${statusCode}: ${message}${tag}`);
     }
 
     response.status(statusCode).json({

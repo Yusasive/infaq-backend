@@ -29,6 +29,7 @@ import { AdminMfaGuard } from '../auth/guards/admin-mfa.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload, UserRole } from '@infaq/types';
 
 // ── Public route ──────────────────────────────────────────────────────────────
@@ -56,8 +57,8 @@ export class ContactController {
       },
     },
   })
-  submit(@Body() dto: CreateContactDto) {
-    return this.contactService.submit(dto);
+  submit(@Body() dto: CreateContactDto, @ClientInfo() clientInfo: ClientInfo) {
+    return this.contactService.submit(dto, clientInfo);
   }
 }
 
@@ -156,7 +157,12 @@ export class AdminContactController {
       },
     },
   })
-  reply(@Param('id') id: string, @CurrentUser() admin: JwtPayload, @Body() dto: ReplyContactDto) {
-    return this.contactService.reply(id, admin.sub, dto);
+  reply(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @Body() dto: ReplyContactDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.contactService.reply(id, admin.sub, dto, clientInfo);
   }
 }

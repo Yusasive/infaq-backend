@@ -10,6 +10,7 @@ import { RedisService } from '../../../common/services/redis.service';
 import { CampaignVerificationService } from '../../campaign-verification/campaign-verification.service';
 import { AuthService } from '../../auth/auth.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -70,6 +71,7 @@ describe('AdminService.adjustRaisedAmount', () => {
       mockDeep<NotificationsService>(),
       mockDeep<ConfigService>(),
       mockDeep<any>(), // PaystackService — not used by this test suite
+      mockDeep<AuditLogsService>(),
     );
   });
 

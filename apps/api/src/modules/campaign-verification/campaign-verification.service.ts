@@ -14,6 +14,9 @@ import { PaystackService } from '../payments/paystack.service';
 import { decrypt } from '../../common/utils/crypto.util';
 import { EmailJobType } from '@infaq/types';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { AuditCategory } from '@prisma/client';
 
 // ── Permitted state transitions ─────────────────────────────────────────────
 
@@ -53,6 +56,7 @@ export class CampaignVerificationService {
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
     private readonly paystack: PaystackService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   /**
@@ -114,6 +118,23 @@ export class CampaignVerificationService {
           note: options.note,
           rejectionReason: options.rejectionReason,
         },
+      }),
+      this.prisma.auditLog.create({
+        data: this.auditLogs.buildData({
+          actorId,
+          category: AuditCategory.CAMPAIGN,
+          action: AUDIT_ACTIONS.CAMPAIGN_STATUS_CHANGED,
+          targetType: 'Campaign',
+          targetId: campaignId,
+          description: `Campaign "${campaign.title}" moved from ${campaign.status} to ${targetStatus}`,
+          metadata: {
+            fromStatus: campaign.status,
+            toStatus: targetStatus,
+            reviewAction,
+            note: options.note,
+            rejectionReason: options.rejectionReason,
+          },
+        }),
       }),
     ]);
 

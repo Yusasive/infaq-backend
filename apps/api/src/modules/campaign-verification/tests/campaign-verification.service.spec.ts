@@ -8,6 +8,7 @@ import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PaystackService } from '../../payments/paystack.service';
+import { AuditLogsService } from '../../audit-logs/audit-logs.service';
 
 const mockCampaign = {
   id: 'cmp_123',
@@ -18,7 +19,6 @@ const mockCampaign = {
   submittedById: 'user_123',
   reviewedById: null,
   resubmissionCount: 0,
-  maxResubmissions: 3,
   deletedAt: null,
   goalAmountKobo: 1000000n,
   rejectionReason: null,
@@ -31,6 +31,7 @@ describe('CampaignVerificationService', () => {
   let notifications: DeepMockProxy<NotificationsService>;
   let config: DeepMockProxy<ConfigService>;
   let paystack: DeepMockProxy<PaystackService>;
+  let auditLogs: DeepMockProxy<AuditLogsService>;
 
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
@@ -38,6 +39,8 @@ describe('CampaignVerificationService', () => {
     notifications = mockDeep<NotificationsService>();
     config = mockDeep<ConfigService>();
     paystack = mockDeep<PaystackService>();
+    auditLogs = mockDeep<AuditLogsService>();
+    auditLogs.buildData.mockImplementation((...args: any[]) => args[0]);
 
     config.get.mockReturnValue(3);
     config.getOrThrow.mockReturnValue('http://localhost:3000');
@@ -48,6 +51,7 @@ describe('CampaignVerificationService', () => {
       notifications,
       config,
       paystack,
+      auditLogs,
     );
   });
 
