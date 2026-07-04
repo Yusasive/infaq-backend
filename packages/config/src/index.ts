@@ -47,7 +47,7 @@ const EnvSchema = z.object({
   ADMIN_WITHDRAWAL_THRESHOLD_KOBO: z.string().transform(Number).default('50000000'),
   MAX_CAMPAIGN_RESUBMISSIONS: z.string().transform(Number).default('3'),
   CAMPAIGN_REVIEW_SLA_HOURS: z.string().transform(Number).default('48'),
-  MIN_DONATION_KOBO: z.string().transform(Number).default('50000'),
+  MIN_DONATION_KOBO: z.string().transform(Number).default('10000'),
   MAX_DONATION_KOBO: z.string().transform(Number).default('100000000'),
 
   // Monitoring

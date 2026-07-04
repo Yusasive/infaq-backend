@@ -20,12 +20,12 @@ export class InitiateDonationDto {
 
   @ApiProperty({
     description: 'Amount in kobo (e.g. 500000 = ₦5,000)',
-    minimum: 50000,
+    minimum: 10000,
     maximum: 100000000,
   })
   @Type(() => Number)
   @IsInt()
-  @Min(50000)
+  @Min(10000)
   @Max(100000000)
   amountKobo: number;
 
