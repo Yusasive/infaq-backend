@@ -58,7 +58,7 @@ export const CreateCampaignSchema = z.object({
 
 export const DonationInitiateSchema = z.object({
   campaignId: z.string().cuid(),
-  amountKobo: z.number().int().min(50000).max(100000000),
+  amountKobo: z.number().int().min(10000).max(100000000),
   currency: z.string().default('NGN'),
   gateway: z.literal('PAYSTACK'),
   donorName: z.string().min(1).max(200).optional(),
