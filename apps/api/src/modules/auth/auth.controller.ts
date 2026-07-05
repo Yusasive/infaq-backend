@@ -35,6 +35,7 @@ import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { SkipMfaCheck } from '../../common/decorators/skip-mfa-check.decorator';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload } from '@infaq/types';
 
@@ -148,6 +149,7 @@ export class AuthController {
     return this.authService.refreshToken(token, res, clientInfo);
   }
 
+  @SkipMfaCheck()
   @Post('logout')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('access-token')
@@ -219,6 +221,7 @@ export class AuthController {
     return this.authService.resendEmailVerification(email);
   }
 
+  @SkipMfaCheck()
   @Post('mfa/setup')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Initiate MFA setup (admin only) — returns QR code' })
@@ -237,6 +240,7 @@ export class AuthController {
     return this.authService.setupMfa(user.sub);
   }
 
+  @SkipMfaCheck()
   @Post('mfa/confirm')
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth('access-token')
@@ -250,6 +254,7 @@ export class AuthController {
     return this.authService.confirmMfa(user.sub, dto.totpCode, clientInfo);
   }
 
+  @SkipMfaCheck()
   @Get('me')
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Get current authenticated user profile' })
