@@ -1,11 +1,16 @@
 import { Injectable, CanActivate, ExecutionContext, ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { JwtPayload, UserRole } from '@infaq/types';
 import { PrismaService } from '../../../common/services/prisma.service';
+import { SKIP_MFA_CHECK_KEY } from '../../../common/decorators/skip-mfa-check.decorator';
 import { Request } from 'express';
 
 @Injectable()
 export class AdminIdentityGuard implements CanActivate {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly reflector: Reflector,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<Request & { user: JwtPayload }>();
@@ -33,6 +38,15 @@ export class AdminIdentityGuard implements CanActivate {
     if (dbUser.role !== user.role) {
       throw new ForbiddenException('Access denied. Your role has changed — please log in again.');
     }
+
+    // Routes marked @SkipMfaCheck() (mfa/setup, mfa/confirm, me, logout) stay reachable
+    // even when MFA isn't enabled yet — otherwise a fresh admin could never clear the
+    // check below, since every route including the setup ones would 403 first.
+    const skipMfaCheck = this.reflector.getAllAndOverride<boolean>(SKIP_MFA_CHECK_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (skipMfaCheck) return true;
 
     // Every admin must have MFA enabled. The temp-token login flow ensures the TOTP
     // was validated before a full access token was issued, so a valid JWT here means

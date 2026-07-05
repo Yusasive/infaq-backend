@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { mockDeep } from 'vitest-mock-extended';
+import { Reflector } from '@nestjs/core';
 import { ExecutionContext, ForbiddenException } from '@nestjs/common';
 import { UserRole } from '@infaq/types';
 
@@ -25,10 +26,12 @@ function makeDbUser(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 describe('AdminIdentityGuard', () => {
-  function makeGuard() {
+  function makeGuard(skipMfaCheck = false) {
     const prisma = mockDeep<PrismaService>();
-    const guard = new AdminIdentityGuard(prisma);
-    return { guard, prisma };
+    const reflector = mockDeep<Reflector>();
+    reflector.getAllAndOverride.mockReturnValue(skipMfaCheck);
+    const guard = new AdminIdentityGuard(prisma, reflector);
+    return { guard, prisma, reflector };
   }
 
   it('passes through immediately for DONOR without hitting the database', async () => {
@@ -93,5 +96,27 @@ describe('AdminIdentityGuard', () => {
     );
 
     expect(result).toBe(true);
+  });
+
+  it('allows a @SkipMfaCheck() route through even when MFA is not enabled', async () => {
+    const { guard, prisma } = makeGuard(true);
+    prisma.user.findUnique.mockResolvedValue(makeDbUser({ mfaEnabled: false }) as any);
+
+    const result = await guard.canActivate(
+      makeContext({ sub: 'usr_admin_001', role: UserRole.ADMIN }),
+    );
+
+    expect(result).toBe(true);
+  });
+
+  it('still throws on a @SkipMfaCheck() route when the account is deactivated', async () => {
+    const { guard, prisma } = makeGuard(true);
+    prisma.user.findUnique.mockResolvedValue(
+      makeDbUser({ mfaEnabled: false, deletedAt: new Date() }) as any,
+    );
+
+    await expect(
+      guard.canActivate(makeContext({ sub: 'usr_admin_001', role: UserRole.ADMIN })),
+    ).rejects.toThrow(ForbiddenException);
   });
 });
