@@ -650,7 +650,13 @@ export class AdminService {
       },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
-    return campaign;
+
+    const totalRaised = await this.prisma.donation.aggregate({
+      where: { campaignId: campaign.id, status: 'SUCCESSFUL' },
+      _sum: { amountKobo: true },
+    });
+
+    return { ...campaign, raisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString() };
   }
 
   // ── List all campaigns (admin view) ───────────────────────────────────────
@@ -673,7 +679,22 @@ export class AdminService {
       this.prisma.campaign.count({ where }),
     ]);
 
-    return buildPaginatedResponse(campaigns, total, page, limit);
+    const campaignIds = campaigns.map((c) => c.id);
+    const raisedTotals = await this.prisma.donation.groupBy({
+      by: ['campaignId'],
+      where: { campaignId: { in: campaignIds }, status: 'SUCCESSFUL' },
+      _sum: { amountKobo: true },
+    });
+    const raisedMap = Object.fromEntries(
+      raisedTotals.map((r) => [r.campaignId, (r._sum.amountKobo ?? 0n).toString()]),
+    );
+
+    const enriched = campaigns.map((c) => ({
+      ...c,
+      raisedKobo: raisedMap[c.id] ?? '0',
+    }));
+
+    return buildPaginatedResponse(enriched, total, page, limit);
   }
 
   // ── Raised-amount adjustment ──────────────────────────────────────────────
