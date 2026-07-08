@@ -20,4 +20,4 @@ desired_count     = 1
 db_instance_class = "db.t3.micro"
 redis_node_type   = "cache.t3.micro"
 
-ses_from_email = "support@infaq.ng"
+ses_from_email = "No Reply <support@infaq.ng>"
