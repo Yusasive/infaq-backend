@@ -656,7 +656,7 @@ export class AdminService {
       _sum: { amountKobo: true },
     });
 
-    return { ...campaign, raisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString() };
+    return { ...campaign, amountRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString() };
   }
 
   // ── List all campaigns (admin view) ───────────────────────────────────────
@@ -691,7 +691,7 @@ export class AdminService {
 
     const enriched = campaigns.map((c) => ({
       ...c,
-      raisedKobo: raisedMap[c.id] ?? '0',
+      amountRaisedKobo: raisedMap[c.id] ?? '0',
     }));
 
     return buildPaginatedResponse(enriched, total, page, limit);

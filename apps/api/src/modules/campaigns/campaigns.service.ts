@@ -368,7 +368,7 @@ export class CampaignsService {
         payload: {
           campaignTitle: campaign.title,
           submitterEmail: user?.email ?? '',
-          reviewUrl: `${this.config.get('APP_URL')}/admin/campaigns/${campaign.id}/review`,
+          reviewUrl: `${this.config.get('APP_URL')}/admin/campaigns/${campaign.id}`,
         },
       })),
     );
