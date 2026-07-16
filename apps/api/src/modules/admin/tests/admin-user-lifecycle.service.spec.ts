@@ -43,18 +43,20 @@ describe('AdminService — user lifecycle', () => {
   let prisma: DeepMockProxy<PrismaService>;
   let authService: DeepMockProxy<AuthService>;
   let auditLogs: DeepMockProxy<AuditLogsService>;
+  let notifications: DeepMockProxy<NotificationsService>;
 
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
     authService = mockDeep<AuthService>();
     auditLogs = mockDeep<AuditLogsService>();
+    notifications = mockDeep<NotificationsService>();
 
     service = new AdminService(
       prisma as any,
       mockDeep<RedisService>(),
       mockDeep<CampaignVerificationService>(),
       authService,
-      mockDeep<NotificationsService>(),
+      notifications,
       mockDeep<ConfigService>(),
       mockDeep<any>(),
       auditLogs,
@@ -106,6 +108,74 @@ describe('AdminService — user lifecycle', () => {
       expect(auditLogs.log).toHaveBeenCalledWith(
         expect.objectContaining({ action: 'ADMIN_ROLE_CHANGED', targetId: 'usr_target' }),
       );
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'usr_target', type: 'SYSTEM' }),
+      );
+    });
+  });
+
+  // ── updateCampaignerStatus ─────────────────────────────────────────────────
+
+  describe('updateCampaignerStatus', () => {
+    it('rejects a non-SUPER_ADMIN actor', async () => {
+      await expect(
+        service.updateCampaignerStatus('usr_target', true, ADMIN_ACTOR as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('rejects changing your own campaigner status', async () => {
+      await expect(
+        service.updateCampaignerStatus(SUPER_ADMIN_ACTOR.sub, true, SUPER_ADMIN_ACTOR as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('throws NotFoundException when the target does not exist', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+
+      await expect(
+        service.updateCampaignerStatus('ghost', true, SUPER_ADMIN_ACTOR as any),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects a no-op (target already has the requested status)', async () => {
+      prisma.user.findUnique.mockResolvedValue(makeUser({ isCampaigner: true }) as any);
+
+      await expect(
+        service.updateCampaignerStatus('usr_target', true, SUPER_ADMIN_ACTOR as any),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('grants campaigner access, fences out tokens, and logs — without touching campaignerTier', async () => {
+      prisma.user.findUnique.mockResolvedValue(makeUser({ isCampaigner: false }) as any);
+
+      await service.updateCampaignerStatus('usr_target', true, SUPER_ADMIN_ACTOR as any);
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'usr_target' },
+        data: { isCampaigner: true },
+      });
+      expect(authService.invalidateAllUserTokens).toHaveBeenCalledWith('usr_target');
+      expect(auditLogs.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'ADMIN_CAMPAIGNER_STATUS_CHANGED',
+          targetId: 'usr_target',
+        }),
+      );
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'usr_target', type: 'SYSTEM' }),
+      );
+    });
+
+    it('revokes campaigner access', async () => {
+      prisma.user.findUnique.mockResolvedValue(makeUser({ isCampaigner: true }) as any);
+
+      await service.updateCampaignerStatus('usr_target', false, SUPER_ADMIN_ACTOR as any);
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: 'usr_target' },
+        data: { isCampaigner: false },
+      });
+      expect(authService.invalidateAllUserTokens).toHaveBeenCalledWith('usr_target');
     });
   });
 
