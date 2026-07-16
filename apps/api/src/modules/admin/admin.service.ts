@@ -12,6 +12,7 @@ import {
   PaymentGateway,
   DonationStatus,
   DonorVisibility,
+  NotificationType,
   Prisma,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
@@ -455,6 +456,16 @@ export class AdminService {
     await this.prisma.user.update({ where: { id: targetUserId }, data: { role: newRole } });
     await this.authService.invalidateAllUserTokens(targetUserId);
 
+    // In-app notification — the target sees it in their bell on next login
+    // (they are force-logged-out above, so the fresh session picks it up).
+    await this.notifications.createNotification({
+      userId: targetUserId,
+      type: NotificationType.SYSTEM,
+      title: 'Your account role has changed',
+      body: `An administrator changed your account role from ${target.role} to ${newRole}. You were signed out — please log in again.`,
+      metadata: { previousRole: target.role, newRole },
+    });
+
     this.logger.warn(
       `Role of ${target.email} changed from ${target.role} to ${newRole} by SUPER_ADMIN actor`,
     );
@@ -468,6 +479,60 @@ export class AdminService {
       targetType: 'User',
       targetId: targetUserId,
       description: `Changed role of ${target.email} from ${target.role} to ${newRole}`,
+      ...clientInfo,
+    });
+  }
+
+  async updateCampaignerStatus(
+    targetUserId: string,
+    isCampaigner: boolean,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only SUPER_ADMIN can change campaigner status');
+    }
+    if (targetUserId === actor.sub) {
+      throw new BadRequestException('Cannot change your own campaigner status');
+    }
+    const target = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.isCampaigner === isCampaigner) {
+      throw new BadRequestException(
+        `User is already ${isCampaigner ? 'a campaigner' : 'not a campaigner'}`,
+      );
+    }
+
+    // Deliberately does NOT touch campaignerTier: a granted campaigner starts at
+    // (or keeps) their current KYC tier, so the KYC gate for withdrawals stays intact.
+    await this.prisma.user.update({ where: { id: targetUserId }, data: { isCampaigner } });
+    // isCampaigner is embedded in the JWT, so force re-login to refresh it —
+    // on next login the frontend routes them to the campaigner dashboard.
+    await this.authService.invalidateAllUserTokens(targetUserId);
+
+    await this.notifications.createNotification({
+      userId: targetUserId,
+      type: NotificationType.SYSTEM,
+      title: isCampaigner ? 'Campaigner access granted' : 'Campaigner access revoked',
+      body: isCampaigner
+        ? 'An administrator granted you campaigner access. You were signed out — log in again to use your campaigner dashboard. Complete KYC verification to enable withdrawals.'
+        : 'An administrator revoked your campaigner access. You were signed out — please log in again.',
+      metadata: { isCampaigner },
+    });
+
+    this.logger.warn(
+      `Campaigner access ${isCampaigner ? 'granted to' : 'revoked from'} ${target.email} by SUPER_ADMIN actor`,
+    );
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.ADMIN,
+      action: AUDIT_ACTIONS.ADMIN_CAMPAIGNER_STATUS_CHANGED,
+      targetType: 'User',
+      targetId: targetUserId,
+      description: `${isCampaigner ? 'Granted' : 'Revoked'} campaigner access for ${target.email}`,
       ...clientInfo,
     });
   }

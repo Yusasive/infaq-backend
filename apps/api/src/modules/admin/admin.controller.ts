@@ -38,6 +38,7 @@ import {
 import { InviteAdminDto } from './dto/invite-admin.dto';
 import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
+import { UpdateCampaignerStatusDto } from './dto/update-campaigner-status.dto';
 import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -551,6 +552,32 @@ export class AdminController {
     return this.adminService
       .updateUserRole(userId, dto.role, user, clientInfo)
       .then(() => ({ message: 'Role updated. User must log in again.' }));
+  }
+
+  @Patch('users/:userId/campaigner')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Grant or revoke campaigner access for a user (SUPER_ADMIN only)',
+    description:
+      'Flips the isCampaigner flag. KYC tier is untouched — a newly granted campaigner ' +
+      'still starts at UNVERIFIED and must pass KYC to withdraw. The user is force-logged-out ' +
+      'so their next login lands on the campaigner dashboard.',
+  })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { message: 'Campaigner status updated' } } },
+  })
+  updateCampaignerStatus(
+    @Param('userId') userId: string,
+    @Body() dto: UpdateCampaignerStatusDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService
+      .updateCampaignerStatus(userId, dto.isCampaigner, user, clientInfo)
+      .then(() => ({
+        message: 'Campaigner status updated. User must log in again.',
+      }));
   }
 
   @Post('users/:userId/deactivate')
