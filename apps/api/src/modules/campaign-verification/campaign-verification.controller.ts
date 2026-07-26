@@ -22,6 +22,12 @@ export class CampaignVerificationController {
   @ApiOperation({ summary: 'Get campaigns awaiting review (oldest first)' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    type: String,
+    description: 'Matches campaign title or id',
+  })
   @ApiOkResponse({
     schema: {
       example: {
@@ -41,8 +47,12 @@ export class CampaignVerificationController {
       },
     },
   })
-  getReviewQueue(@Query('page') page = 1, @Query('limit') limit = 20) {
-    return this.verificationService.getReviewQueue(Number(page), Number(limit));
+  getReviewQueue(
+    @Query('page') page = 1,
+    @Query('limit') limit = 20,
+    @Query('search') search?: string,
+  ) {
+    return this.verificationService.getReviewQueue(Number(page), Number(limit), search);
   }
 
   @Post('campaigns/:id/review/start')

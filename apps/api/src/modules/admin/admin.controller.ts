@@ -33,6 +33,7 @@ import {
   AdminCreateCampaignDto,
   RejectUpdateDto,
   RaisedAdjustmentDto,
+  DeleteCampaignDto,
   HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
@@ -105,6 +106,42 @@ export class AdminController {
     return this.adminService.getRecentDonations();
   }
 
+  @Get('donations')
+  @ApiOperation({ summary: 'List all successful donations, paginated and searchable' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    type: String,
+    description: 'Matches donor name, donor email, gateway reference, or campaign title',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'cuid_example',
+            amountKobo: 500000,
+            status: 'SUCCESSFUL',
+            donorName: 'Yusuf A.',
+            campaign: { title: '1000 Quran Donation Rally' },
+            createdAt: '2026-05-20T12:00:00.000Z',
+          },
+        ],
+        meta: { page: 1, limit: 20, total: 1, totalPages: 1 },
+      },
+    },
+  })
+  listAllDonations(
+    @Query('page') page = 1,
+    @Query('limit') limit = 20,
+    @Query('search') search?: string,
+  ) {
+    return this.adminService.listAllDonations(Number(page), Number(limit), search);
+  }
+
   // ── Campaigns ──────────────────────────────────────────────────────────────
 
   // NOTE: literal routes like 'campaigns/updates' must be declared before
@@ -156,6 +193,12 @@ export class AdminController {
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiQuery({ name: 'status', required: false, enum: CampaignStatus })
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    type: String,
+    description: 'Matches campaign title or id',
+  })
   @ApiOkResponse({
     schema: {
       example: {
@@ -178,8 +221,9 @@ export class AdminController {
     @Query('page') page = 1,
     @Query('limit') limit = 20,
     @Query('status') status?: CampaignStatus,
+    @Query('search') search?: string,
   ) {
-    return this.adminService.listAllCampaigns(Number(page), Number(limit), status);
+    return this.adminService.listAllCampaigns(Number(page), Number(limit), status, search);
   }
 
   @Post('campaigns')
@@ -343,6 +387,29 @@ export class AdminController {
     @Body() dto: AdminActionNoteDto,
   ) {
     return this.adminService.archiveCampaign(id, user.sub, dto.note);
+  }
+
+  @Delete('campaigns/:id')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Permanently delete a campaign (SUPER_ADMIN only)',
+    description:
+      'Hard-deletes the campaign row and its non-financial children (documents, milestones, updates, bank details, review logs). ' +
+      'Rejected with 409 if the campaign has any donation, withdrawal, or recurring-plan history — use Archive instead to preserve financial records. ' +
+      'A reason is required and is stored in the audit log and sent to the campaign owner.',
+  })
+  @ApiBody({ type: DeleteCampaignDto })
+  @ApiOkResponse({
+    schema: { example: { success: true, data: { deleted: true, campaignId: 'cuid_example' } } },
+  })
+  deleteCampaign(
+    @Param('id') id: string,
+    @Body() dto: DeleteCampaignDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.hardDeleteCampaign(id, dto.reason, user, clientInfo);
   }
 
   @Post('campaigns/:id/updates')

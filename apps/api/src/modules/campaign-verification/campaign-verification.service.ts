@@ -146,11 +146,18 @@ export class CampaignVerificationService {
 
   // ── Admin review queue ────────────────────────────────────────────────────
 
-  async getReviewQueue(page = 1, limit = 20) {
+  async getReviewQueue(page = 1, limit = 20, search?: string) {
     const { skip, take } = paginate(page, limit);
-    const where = {
+    const trimmedSearch = search?.trim();
+    const where: Prisma.CampaignWhereInput = {
       status: { in: [CampaignStatus.PENDING_REVIEW, CampaignStatus.UNDER_REVIEW] },
       deletedAt: null,
+      ...(trimmedSearch && {
+        OR: [
+          { title: { contains: trimmedSearch, mode: 'insensitive' } },
+          { id: { contains: trimmedSearch, mode: 'insensitive' } },
+        ],
+      }),
     };
 
     const [campaigns, total] = await this.prisma.$transaction([
