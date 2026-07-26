@@ -96,6 +96,37 @@ export class AdminService {
     });
   }
 
+  async listAllDonations(page = 1, limit = 20, search?: string) {
+    const { skip, take } = paginate(page, limit);
+    const trimmedSearch = search?.trim();
+    const where: Prisma.DonationWhereInput = {
+      status: 'SUCCESSFUL',
+      ...(trimmedSearch && {
+        OR: [
+          { donorName: { contains: trimmedSearch, mode: 'insensitive' } },
+          { donorEmail: { contains: trimmedSearch, mode: 'insensitive' } },
+          { gatewayReference: { contains: trimmedSearch, mode: 'insensitive' } },
+          { campaign: { title: { contains: trimmedSearch, mode: 'insensitive' } } },
+        ],
+      }),
+    };
+
+    const [donations, total] = await this.prisma.$transaction([
+      this.prisma.donation.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+        include: {
+          campaign: { select: { id: true, title: true, slug: true } },
+        },
+      }),
+      this.prisma.donation.count({ where }),
+    ]);
+
+    return buildPaginatedResponse(donations, total, page, limit);
+  }
+
   // ── Admin campaign actions ─────────────────────────────────────────────────
 
   async pauseCampaign(campaignId: string, adminId: string, note?: string) {
@@ -116,6 +147,76 @@ export class AdminService {
     });
     if (!campaign) throw new Error('Admin-created campaign not found');
     return this.verificationService.approve(campaignId, adminId, 'Admin-direct publish');
+  }
+
+  // ── Hard delete (SUPER_ADMIN only) ─────────────────────────────────────────
+  // Permanently removes a campaign row and its non-financial children.
+  // Blocked outright if any donation/withdrawal/recurring-plan history exists —
+  // real money history must never be destroyed; use archive() for those instead.
+
+  async hardDeleteCampaign(
+    campaignId: string,
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    await this.prisma.$transaction(async (tx) => {
+      const [donationCount, withdrawalCount, recurringPlanCount] = await Promise.all([
+        tx.donation.count({ where: { campaignId } }),
+        tx.withdrawal.count({ where: { campaignId } }),
+        tx.recurringPlan.count({ where: { campaignId } }),
+      ]);
+      if (donationCount > 0 || withdrawalCount > 0 || recurringPlanCount > 0) {
+        throw new ConflictException(
+          'Cannot hard-delete a campaign with donation, withdrawal, or recurring-plan history. Use archive instead to preserve financial records.',
+        );
+      }
+
+      await tx.campaignReviewLog.deleteMany({ where: { campaignId } });
+      await tx.notificationPreference.deleteMany({ where: { campaignId } });
+      await tx.campaignDocument.deleteMany({ where: { campaignId } });
+      await tx.campaignMilestone.deleteMany({ where: { campaignId } });
+      await tx.campaignUpdate.deleteMany({ where: { campaignId } });
+      await tx.campaignBankDetail.deleteMany({ where: { campaignId } });
+      await tx.campaign.delete({ where: { id: campaignId } });
+    });
+
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+    await this.redis.del('platform:stats');
+    await this.redis.del('admin:dashboard:stats');
+
+    this.logger.warn(
+      `Campaign "${campaign.title}" (${campaign.slug}) hard-deleted by ${actor.email}: ${reason}`,
+    );
+
+    await this.notifications.createNotification({
+      userId: campaign.createdById,
+      type: NotificationType.SYSTEM,
+      title: 'Your campaign was deleted',
+      body: `An administrator permanently deleted your campaign "${campaign.title}". Reason: ${reason}`,
+      metadata: { campaignTitle: campaign.title, reason },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_HARD_DELETED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Hard-deleted campaign "${campaign.title}" (${campaign.slug}): ${reason}`,
+      metadata: { title: campaign.title, slug: campaign.slug, reason },
+      ...clientInfo,
+    });
+
+    return { deleted: true, campaignId };
   }
 
   // ── Campaign donations list ───────────────────────────────────────────────
@@ -726,9 +827,19 @@ export class AdminService {
 
   // ── List all campaigns (admin view) ───────────────────────────────────────
 
-  async listAllCampaigns(page = 1, limit = 20, status?: CampaignStatus) {
+  async listAllCampaigns(page = 1, limit = 20, status?: CampaignStatus, search?: string) {
     const { skip, take } = paginate(page, limit);
-    const where = { ...(status && { status }), deletedAt: null };
+    const trimmedSearch = search?.trim();
+    const where: Prisma.CampaignWhereInput = {
+      ...(status && { status }),
+      deletedAt: null,
+      ...(trimmedSearch && {
+        OR: [
+          { title: { contains: trimmedSearch, mode: 'insensitive' } },
+          { id: { contains: trimmedSearch, mode: 'insensitive' } },
+        ],
+      }),
+    };
 
     const [campaigns, total] = await this.prisma.$transaction([
       this.prisma.campaign.findMany({
