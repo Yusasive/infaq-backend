@@ -56,6 +56,18 @@ export class RaisedAdjustmentDto {
   reason: string;
 }
 
+export class DeleteCampaignDto {
+  @ApiProperty({
+    description:
+      'Reason for permanently deleting this campaign — stored in the audit log and shown to the campaign owner.',
+    example: 'Duplicate submission of campaign cm_abc123',
+    minLength: 10,
+  })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}
+
 export class HistoricalImportItemDto {
   @ApiProperty({
     description: 'Paystack transaction reference (e.g. T610579284127444)',
