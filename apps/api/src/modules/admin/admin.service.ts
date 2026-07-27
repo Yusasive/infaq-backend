@@ -219,6 +219,54 @@ export class AdminService {
     return { deleted: true, campaignId };
   }
 
+  // ── Bulk hard delete (SUPER_ADMIN only) ────────────────────────────────────
+  // Runs hardDeleteCampaign per ID sequentially so one campaign's failure (e.g.
+  // donation history, bad ID) doesn't roll back or block the rest of the batch.
+
+  async bulkHardDeleteCampaigns(
+    campaignIds: string[],
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    const uniqueIds = Array.from(new Set(campaignIds));
+    const results: { campaignId: string; deleted: boolean; error?: string }[] = [];
+
+    for (const campaignId of uniqueIds) {
+      try {
+        await this.hardDeleteCampaign(campaignId, reason, actor, clientInfo);
+        results.push({ campaignId, deleted: true });
+      } catch (err) {
+        results.push({
+          campaignId,
+          deleted: false,
+          error: err instanceof Error ? err.message : 'Unknown error',
+        });
+      }
+    }
+
+    const deletedCount = results.filter((r) => r.deleted).length;
+    const failedCount = uniqueIds.length - deletedCount;
+
+    this.logger.warn(
+      `Bulk campaign delete by ${actor.email}: ${deletedCount}/${uniqueIds.length} deleted. Reason: ${reason}`,
+    );
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_BULK_HARD_DELETED,
+      targetType: 'Campaign',
+      description: `Bulk-deleted ${deletedCount}/${uniqueIds.length} campaigns: ${reason}`,
+      metadata: { campaignIds: uniqueIds, deletedCount, failedCount, reason },
+      ...clientInfo,
+    });
+
+    return { total: uniqueIds.length, deletedCount, failedCount, results };
+  }
+
   // ── Campaign donations list ───────────────────────────────────────────────
 
   async getCampaignDonations(campaignId: string) {
