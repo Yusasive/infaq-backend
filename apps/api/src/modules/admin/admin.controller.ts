@@ -34,6 +34,7 @@ import {
   RejectUpdateDto,
   RaisedAdjustmentDto,
   DeleteCampaignDto,
+  BulkDeleteCampaignsDto,
   HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
@@ -410,6 +411,47 @@ export class AdminController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.adminService.hardDeleteCampaign(id, dto.reason, user, clientInfo);
+  }
+
+  @Post('campaigns/bulk-delete')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Bulk permanently delete campaigns (SUPER_ADMIN only)',
+    description:
+      'Hard-deletes up to 100 campaigns in one call. Each ID is processed independently — a campaign ' +
+      'with donation/withdrawal/recurring-plan history or a bad ID is reported per-item in the results ' +
+      'array instead of failing the whole batch. Same reason is applied to every campaign in the batch.',
+  })
+  @ApiBody({ type: BulkDeleteCampaignsDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          total: 3,
+          deletedCount: 2,
+          failedCount: 1,
+          results: [
+            { campaignId: 'cuid_1', deleted: true },
+            { campaignId: 'cuid_2', deleted: true },
+            {
+              campaignId: 'cuid_3',
+              deleted: false,
+              error:
+                'Cannot hard-delete a campaign with donation, withdrawal, or recurring-plan history. Use archive instead to preserve financial records.',
+            },
+          ],
+        },
+      },
+    },
+  })
+  bulkDeleteCampaigns(
+    @Body() dto: BulkDeleteCampaignsDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.bulkHardDeleteCampaigns(dto.campaignIds, dto.reason, user, clientInfo);
   }
 
   @Post('campaigns/:id/updates')

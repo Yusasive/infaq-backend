@@ -1,4 +1,13 @@
-import { IsString, IsOptional, MinLength, IsInt, IsArray, ValidateNested } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  MinLength,
+  IsInt,
+  IsArray,
+  ArrayNotEmpty,
+  ArrayMaxSize,
+  ValidateNested,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { CreateCampaignDto } from '../../campaigns/dto/create-campaign.dto';
@@ -61,6 +70,31 @@ export class DeleteCampaignDto {
     description:
       'Reason for permanently deleting this campaign — stored in the audit log and shown to the campaign owner.',
     example: 'Duplicate submission of campaign cm_abc123',
+    minLength: 10,
+  })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}
+
+export class BulkDeleteCampaignsDto {
+  @ApiProperty({
+    type: [String],
+    description:
+      'Campaign IDs to permanently delete (max 100 per request). Each is processed independently — ' +
+      'one with donation/withdrawal/recurring-plan history or a bad ID is reported per-item instead of failing the whole batch.',
+    example: ['cuid_1', 'cuid_2'],
+  })
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  campaignIds: string[];
+
+  @ApiProperty({
+    description:
+      'Reason applied to every campaign in this batch — stored in the audit log and sent to each owner.',
+    example: 'Bulk removal of spam submissions flagged 2026-07-27',
     minLength: 10,
   })
   @IsString()
