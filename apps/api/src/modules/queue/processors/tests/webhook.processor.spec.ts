@@ -6,6 +6,7 @@ import { DonationStatus, WithdrawalStatus } from '@prisma/client';
 import { WebhookProcessor } from '../webhook.processor';
 import { PrismaService } from '../../../../common/services/prisma.service';
 import { RedisService } from '../../../../common/services/redis.service';
+import { NotificationsService } from '../../../notifications/notifications.service';
 import { DlqJob } from '../dlq.processor';
 
 function fakeJob(event: string, data: Record<string, unknown>): Job<any> {
@@ -18,14 +19,22 @@ describe('WebhookProcessor', () => {
   let processor: WebhookProcessor;
   let prisma: DeepMockProxy<PrismaService>;
   let redis: DeepMockProxy<RedisService>;
+  let notifications: DeepMockProxy<NotificationsService>;
 
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
     redis = mockDeep<RedisService>();
+    notifications = mockDeep<NotificationsService>();
     (redis.delPattern as any).mockResolvedValue(undefined);
     (redis.del as any).mockResolvedValue(undefined);
+    notifications.createNotification.mockResolvedValue(undefined as any);
 
-    processor = new WebhookProcessor(prisma as any, redis, mockDeep<Queue<DlqJob>>() as any);
+    processor = new WebhookProcessor(
+      prisma as any,
+      redis,
+      notifications,
+      mockDeep<Queue<DlqJob>>() as any,
+    );
   });
 
   // ── charge.success ───────────────────────────────────────────────────────
@@ -71,6 +80,145 @@ describe('WebhookProcessor', () => {
       await processor.process(fakeJob('charge.success', {}));
 
       expect(prisma.donation.findUnique).not.toHaveBeenCalled();
+    });
+  });
+
+  // ── charge.success — dedicated_nuban (persistent donation account) ────────
+
+  describe('charge.success — dedicated_nuban', () => {
+    const campaign = {
+      id: 'cmp_1',
+      title: 'Help Save the Life of Our Sister Kareemah',
+      createdById: 'owner_1',
+      donationAccountCustomerCode: 'CUS_1',
+    } as any;
+
+    it('creates a SUCCESSFUL donation and notifies the campaign owner', async () => {
+      prisma.donation.findUnique.mockResolvedValue(null);
+      prisma.campaign.findUnique.mockResolvedValue(campaign);
+      prisma.donation.create.mockResolvedValue({ id: 'don_dva_1' } as any);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_dva_ref_1',
+          channel: 'dedicated_nuban',
+          amount: 500_000,
+          customer: { customer_code: 'CUS_1' },
+          authorization: { sender_name: 'Aisha Bello' },
+        }),
+      );
+
+      expect(prisma.donation.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            campaignId: 'cmp_1',
+            donorId: null,
+            amountKobo: 500_000n,
+            feeCoveredKobo: 0n,
+            netAmountKobo: 500_000n,
+            paymentGateway: 'PAYSTACK',
+            gatewayReference: 'PSK_dva_ref_1',
+            status: DonationStatus.SUCCESSFUL,
+            donorName: 'Aisha Bello',
+          }),
+        }),
+      );
+      expect(redis.delPattern).toHaveBeenCalledWith('campaign:stats:cmp_1');
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'owner_1',
+          metadata: { campaignId: 'cmp_1', donationId: 'don_dva_1' },
+        }),
+      );
+    });
+
+    it('falls back to a generic sender name when Paystack does not provide one', async () => {
+      prisma.donation.findUnique.mockResolvedValue(null);
+      prisma.campaign.findUnique.mockResolvedValue(campaign);
+      prisma.donation.create.mockResolvedValue({ id: 'don_dva_2' } as any);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_dva_ref_2',
+          channel: 'dedicated_nuban',
+          amount: 100_000,
+          customer: { customer_code: 'CUS_1' },
+        }),
+      );
+
+      expect(prisma.donation.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ donorName: 'Bank Transfer Donor' }),
+        }),
+      );
+    });
+
+    it('warns and no-ops when the customer_code matches no campaign', async () => {
+      prisma.donation.findUnique.mockResolvedValue(null);
+      prisma.campaign.findUnique.mockResolvedValue(null);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_dva_ref_3',
+          channel: 'dedicated_nuban',
+          amount: 100_000,
+          customer: { customer_code: 'CUS_unknown' },
+        }),
+      );
+
+      expect(prisma.donation.create).not.toHaveBeenCalled();
+      expect(notifications.createNotification).not.toHaveBeenCalled();
+    });
+
+    it('no-ops when the payload has no customer_code', async () => {
+      prisma.donation.findUnique.mockResolvedValue(null);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_dva_ref_4',
+          channel: 'dedicated_nuban',
+          amount: 100_000,
+        }),
+      );
+
+      expect(prisma.campaign.findUnique).not.toHaveBeenCalled();
+      expect(prisma.donation.create).not.toHaveBeenCalled();
+    });
+
+    it('is idempotent: skips creating a duplicate donation on webhook redelivery', async () => {
+      // First call: no existing donation by reference (checked twice — once in
+      // handleChargeSuccess, once in handleDedicatedAccountCharge)
+      prisma.donation.findUnique
+        .mockResolvedValueOnce(null) // handleChargeSuccess's initial lookup
+        .mockResolvedValueOnce({ id: 'don_dva_1' } as any); // already exists
+      prisma.campaign.findUnique.mockResolvedValue(campaign);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_dva_ref_1',
+          channel: 'dedicated_nuban',
+          amount: 500_000,
+          customer: { customer_code: 'CUS_1' },
+        }),
+      );
+
+      expect(prisma.donation.create).not.toHaveBeenCalled();
+    });
+
+    it('does not treat a non-dedicated_nuban charge with no matching donation as a DVA charge', async () => {
+      prisma.donation.findUnique.mockResolvedValue(null);
+
+      await processor.process(
+        fakeJob('charge.success', {
+          reference: 'PSK_card_ref',
+          channel: 'card',
+          amount: 100_000,
+          customer: { customer_code: 'CUS_1' },
+        }),
+      );
+
+      expect(prisma.campaign.findUnique).not.toHaveBeenCalled();
+      expect(prisma.donation.create).not.toHaveBeenCalled();
     });
   });
 

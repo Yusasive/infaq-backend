@@ -121,4 +121,227 @@ describe('CampaignVerificationService', () => {
       expect(result.status).toBe('ARCHIVED');
     });
   });
+
+  // ── Donation account: backfill ─────────────────────────────────────────────
+
+  describe('provisionDonationAccountForCampaign', () => {
+    const liveCampaign = {
+      ...mockCampaign,
+      status: 'LIVE',
+      subaccountCode: 'ACCT_1',
+      donationAccountNumber: null,
+    };
+    const actor = { sub: 'super_1', email: 'super@infaq.ng', role: 'SUPER_ADMIN' } as any;
+
+    beforeEach(() => {
+      paystack.createCustomer.mockResolvedValue({ customerCode: 'CUS_new' } as any);
+      paystack.createDedicatedAccount.mockResolvedValue({
+        accountId: 'DVA_1',
+        accountNumber: '1234567890',
+        accountName: 'A Campaign',
+        bankName: 'Wema Bank',
+      } as any);
+      redis.del.mockResolvedValue(undefined);
+    });
+
+    it('provisions a donation account and persists it on the campaign', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(liveCampaign);
+      prisma.campaign.update.mockResolvedValue({
+        ...liveCampaign,
+        donationAccountNumber: '1234567890',
+      } as any);
+
+      const result = await service.provisionDonationAccountForCampaign('cmp_123', actor);
+
+      expect(paystack.createDedicatedAccount).toHaveBeenCalledWith(
+        expect.objectContaining({ customerCode: 'CUS_new', subaccountCode: 'ACCT_1' }),
+      );
+      expect(prisma.campaign.update).toHaveBeenCalledWith({
+        where: { id: 'cmp_123' },
+        data: expect.objectContaining({
+          donationAccountId: 'DVA_1',
+          donationAccountNumber: '1234567890',
+          donationAccountBank: 'Wema Bank',
+          donationAccountCustomerCode: 'CUS_new',
+        }),
+      });
+      expect(result.donationAccountNumber).toBe('1234567890');
+      expect(auditLogs.log).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'CAMPAIGN_DONATION_ACCOUNT_PROVISIONED' }),
+      );
+    });
+
+    it('throws ConflictException when the campaign already has a donation account', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({
+        ...liveCampaign,
+        donationAccountNumber: '9999999999',
+      });
+
+      await expect(service.provisionDonationAccountForCampaign('cmp_123', actor)).rejects.toThrow(
+        ConflictException,
+      );
+      expect(paystack.createCustomer).not.toHaveBeenCalled();
+    });
+
+    it('throws BadRequestException when the campaign has no subaccount yet', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({ ...liveCampaign, subaccountCode: null });
+
+      await expect(service.provisionDonationAccountForCampaign('cmp_123', actor)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(paystack.createCustomer).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when the campaign does not exist', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(null);
+
+      await expect(service.provisionDonationAccountForCampaign('ghost', actor)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
+
+  // ── Donation account: rotation ──────────────────────────────────────────────
+
+  describe('regenerateDonationAccount', () => {
+    const campaignWithAccount = {
+      ...mockCampaign,
+      status: 'LIVE',
+      subaccountCode: 'ACCT_1',
+      donationAccountNumber: '1111111111',
+      donationAccountId: 'DVA_OLD',
+    };
+    const actor = { sub: 'super_1', email: 'super@infaq.ng', role: 'SUPER_ADMIN' } as any;
+    const REASON = 'Account details were exposed publicly and need to be reissued';
+
+    beforeEach(() => {
+      paystack.createCustomer.mockResolvedValue({ customerCode: 'CUS_new' } as any);
+      paystack.createDedicatedAccount.mockResolvedValue({
+        accountId: 'DVA_NEW',
+        accountNumber: '2222222222',
+        accountName: 'A Campaign',
+        bankName: 'Wema Bank',
+      } as any);
+      paystack.deactivateDedicatedAccount.mockResolvedValue(undefined as any);
+      redis.del.mockResolvedValue(undefined);
+      notifications.createNotification.mockResolvedValue(undefined as any);
+    });
+
+    it('creates the new account before deactivating the old one', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(campaignWithAccount);
+      prisma.campaign.update.mockResolvedValue({
+        ...campaignWithAccount,
+        donationAccountNumber: '2222222222',
+      } as any);
+
+      const callOrder: string[] = [];
+      paystack.createDedicatedAccount.mockImplementation(async () => {
+        callOrder.push('create');
+        return {
+          accountId: 'DVA_NEW',
+          accountNumber: '2222222222',
+          accountName: 'A Campaign',
+          bankName: 'Wema Bank',
+        } as any;
+      });
+      paystack.deactivateDedicatedAccount.mockImplementation(async () => {
+        callOrder.push('deactivate');
+      });
+
+      await service.regenerateDonationAccount('cmp_123', REASON, actor);
+
+      expect(callOrder).toEqual(['create', 'deactivate']);
+      expect(paystack.deactivateDedicatedAccount).toHaveBeenCalledWith('DVA_OLD');
+    });
+
+    it('persists the new account details on the campaign', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(campaignWithAccount);
+      prisma.campaign.update.mockResolvedValue({
+        ...campaignWithAccount,
+        donationAccountNumber: '2222222222',
+      } as any);
+
+      const result = await service.regenerateDonationAccount('cmp_123', REASON, actor);
+
+      expect(prisma.campaign.update).toHaveBeenCalledWith({
+        where: { id: 'cmp_123' },
+        data: expect.objectContaining({
+          donationAccountId: 'DVA_NEW',
+          donationAccountNumber: '2222222222',
+          donationAccountCustomerCode: 'CUS_new',
+        }),
+      });
+      expect(result.donationAccountNumber).toBe('2222222222');
+    });
+
+    it('notifies the campaign owner with old and new account numbers', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(campaignWithAccount);
+      prisma.campaign.update.mockResolvedValue(campaignWithAccount as any);
+
+      await service.regenerateDonationAccount('cmp_123', REASON, actor);
+
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: campaignWithAccount.createdById,
+          metadata: expect.objectContaining({
+            oldAccountNumber: '1111111111',
+            newAccountNumber: '2222222222',
+          }),
+        }),
+      );
+    });
+
+    it('logs the reason and old/new account numbers in the audit trail', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(campaignWithAccount);
+      prisma.campaign.update.mockResolvedValue(campaignWithAccount as any);
+
+      await service.regenerateDonationAccount('cmp_123', REASON, actor);
+
+      expect(auditLogs.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'CAMPAIGN_DONATION_ACCOUNT_REGENERATED',
+          description: expect.stringContaining(REASON),
+          metadata: expect.objectContaining({
+            oldAccountNumber: '1111111111',
+            newAccountNumber: '2222222222',
+            reason: REASON,
+          }),
+        }),
+      );
+    });
+
+    it('does not fail the request if deactivating the old account errors', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(campaignWithAccount);
+      prisma.campaign.update.mockResolvedValue({
+        ...campaignWithAccount,
+        donationAccountNumber: '2222222222',
+      } as any);
+      paystack.deactivateDedicatedAccount.mockRejectedValue(new Error('Paystack timeout'));
+
+      const result = await service.regenerateDonationAccount('cmp_123', REASON, actor);
+
+      expect(result.donationAccountNumber).toBe('2222222222');
+    });
+
+    it('throws BadRequestException when the campaign has no donation account to regenerate', async () => {
+      prisma.campaign.findFirst.mockResolvedValue({
+        ...campaignWithAccount,
+        donationAccountNumber: null,
+        donationAccountId: null,
+      });
+
+      await expect(service.regenerateDonationAccount('cmp_123', REASON, actor)).rejects.toThrow(
+        BadRequestException,
+      );
+      expect(paystack.createCustomer).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when the campaign does not exist', async () => {
+      prisma.campaign.findFirst.mockResolvedValue(null);
+
+      await expect(service.regenerateDonationAccount('ghost', REASON, actor)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
+  });
 });

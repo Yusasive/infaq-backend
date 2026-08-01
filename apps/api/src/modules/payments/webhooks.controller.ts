@@ -24,7 +24,7 @@ import { createHmac, timingSafeEqual } from 'crypto';
 import { PaystackService } from './paystack.service';
 import { Public } from '../../common/decorators/public.decorator';
 import { WebhookJob } from '@infaq/types';
-import { QUEUE_NAMES } from '../queue/queue.module';
+import { QUEUE_NAMES } from '../queue/queue.constants';
 import { ConfigService } from '@nestjs/config';
 
 @ApiTags('Payments')

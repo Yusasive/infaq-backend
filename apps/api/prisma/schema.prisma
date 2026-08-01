@@ -270,6 +270,17 @@ model Campaign {
   verifiedById   String?
   subaccountCode String?
 
+  // Persistent Paystack Dedicated Virtual Account — a permanent bank account number donors
+  // can transfer to at any time, without going through /donations/initiate first. Public by
+  // design (unlike CampaignBankDetail, the payout account), so not encrypted.
+  donationAccountNumber       String?
+  donationAccountBank         String?
+  donationAccountName         String?
+  donationAccountCustomerCode String? @unique
+  // Paystack's own numeric dedicated_account id — needed to deactivate it on rotation
+  // (DELETE /dedicated_account/:id). Not the same as the account number.
+  donationAccountId           String?
+
   createdById String
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

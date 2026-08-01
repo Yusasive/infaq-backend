@@ -35,6 +35,7 @@ import {
   RaisedAdjustmentDto,
   DeleteCampaignDto,
   BulkDeleteCampaignsDto,
+  RegenerateDonationAccountDto,
   HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
@@ -452,6 +453,69 @@ export class AdminController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.adminService.bulkHardDeleteCampaigns(dto.campaignIds, dto.reason, user, clientInfo);
+  }
+
+  @Post('campaigns/:id/donation-account/provision')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Backfill a persistent donation account (Dedicated Virtual Account) for a campaign',
+    description:
+      'For campaigns that went LIVE before this feature existed, or whose automatic provisioning ' +
+      'failed at approval time. Rejected with 409 if the campaign already has one — use regenerate ' +
+      'to rotate it instead. Rejected with 400 if the campaign has no Paystack subaccount yet ' +
+      '(must be approved to LIVE first).',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          donationAccountNumber: '9012345678',
+          donationAccountBank: 'Wema Bank',
+        },
+      },
+    },
+  })
+  provisionDonationAccount(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.provisionDonationAccount(id, user, clientInfo);
+  }
+
+  @Post('campaigns/:id/donation-account/regenerate')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: "Rotate a campaign's donation account (SUPER_ADMIN only)",
+    description:
+      'Creates a brand-new Dedicated Virtual Account and deactivates the old one once the new one ' +
+      'is confirmed live — e.g. if the account details were exposed and need to be reissued. The old ' +
+      'account number stops accepting transfers. The campaign owner is notified of the change. ' +
+      'A reason is required and is stored in the audit log.',
+  })
+  @ApiBody({ type: RegenerateDonationAccountDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          donationAccountNumber: '1234567890',
+          donationAccountBank: 'Wema Bank',
+        },
+      },
+    },
+  })
+  regenerateDonationAccount(
+    @Param('id') id: string,
+    @Body() dto: RegenerateDonationAccountDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.regenerateDonationAccount(id, dto.reason, user, clientInfo);
   }
 
   @Post('campaigns/:id/updates')
