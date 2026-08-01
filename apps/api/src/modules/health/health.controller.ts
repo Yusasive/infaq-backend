@@ -6,10 +6,14 @@ import {
   HealthCheckService,
   PrismaHealthIndicator,
 } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
 import { RedisHealthIndicator } from './redis-health.indicator';
 import { PrismaService } from '../../common/services/prisma.service';
 import { Public } from '../../common/decorators/public.decorator';
 
+// Never rate-limited — the ALB target group polls this every ~15-30s. A false-positive
+// 429 here would make ECS think the task is unhealthy and kill it.
+@SkipThrottle()
 @ApiTags('Health')
 @Controller('health')
 export class HealthController {
