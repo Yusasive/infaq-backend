@@ -10,6 +10,7 @@ import { CampaignCompletionProcessor } from './processors/campaign-completion.pr
 import { DlqProcessor } from './processors/dlq.processor';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { QUEUE_NAMES } from './queue.constants';
 
 export { QUEUE_NAMES } from './queue.constants';
@@ -92,6 +93,7 @@ class SchedulerBootstrap implements OnApplicationBootstrap {
       // Dead-letter queue — no retries; failed jobs arrive here already exhausted
       { name: QUEUE_NAMES.DLQ, defaultJobOptions: { attempts: 1, removeOnFail: { count: 1000 } } },
     ),
+    NotificationsModule,
   ],
   providers: [
     PrismaService,

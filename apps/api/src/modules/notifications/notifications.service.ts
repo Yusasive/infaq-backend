@@ -4,7 +4,7 @@ import { Queue } from 'bullmq';
 import { NotificationPrefType, NotificationType, Prisma, AuditCategory } from '@prisma/client';
 import { EmailJob, EmailJobType } from '@infaq/types';
 
-import { QUEUE_NAMES } from '../queue/queue.module';
+import { QUEUE_NAMES } from '../queue/queue.constants';
 import { PrismaService } from '../../common/services/prisma.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';

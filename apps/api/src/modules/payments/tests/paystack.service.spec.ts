@@ -9,10 +9,10 @@ import { PaystackService } from '../paystack.service';
 const SECRET_KEY = 'sk_test_secret';
 const WEBHOOK_SECRET = 'whsec_test_secret';
 
-function makeService(): PaystackService {
+function makeService(secretKey: string = SECRET_KEY): PaystackService {
   const config = mockDeep<ConfigService>();
   (config.getOrThrow as any).mockImplementation((key: string) => {
-    if (key === 'PAYSTACK_SECRET_KEY') return SECRET_KEY;
+    if (key === 'PAYSTACK_SECRET_KEY') return secretKey;
     if (key === 'PAYSTACK_WEBHOOK_SECRET') return WEBHOOK_SECRET;
     throw new Error(`unexpected config key: ${key}`);
   });
@@ -193,6 +193,156 @@ describe('PaystackService', () => {
 
       const result = await service.verifyTransaction('INF-2');
       expect(result.subscriptionCode).toBe('SUB_toplevel');
+    });
+  });
+
+  // ── Dedicated Virtual Account (persistent donation account) ───────────────
+
+  describe('createCustomer', () => {
+    it('maps the Paystack response to customerCode', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ status: true, message: 'ok', data: { customer_code: 'CUS_1' } }),
+      );
+
+      const result = await service.createCustomer({
+        email: 'donation+cmp_1@infaq.ng',
+        firstName: 'Campaign',
+        lastName: 'Campaign',
+      });
+
+      expect(result).toEqual({ customerCode: 'CUS_1' });
+    });
+  });
+
+  describe('createDedicatedAccount', () => {
+    it('defaults to "test-bank" when the secret key is test-mode (sk_test_...)', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          status: true,
+          message: 'ok',
+          data: {
+            account_number: '1234567890',
+            account_name: 'TEST-MANAGED-ACCOUNT',
+            bank: { name: 'Test Bank' },
+          },
+        }),
+      );
+
+      await service.createDedicatedAccount({ customerCode: 'CUS_1' });
+
+      const [, options] = fetchMock.mock.calls[0];
+      const body = JSON.parse(options.body as string);
+      expect(body.preferred_bank).toBe('test-bank');
+    });
+
+    it('defaults to "wema-bank" when the secret key is live-mode (sk_live_...)', async () => {
+      const liveService = makeService('sk_live_secret');
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          status: true,
+          message: 'ok',
+          data: {
+            account_number: '1234567890',
+            account_name: 'A Campaign',
+            bank: { name: 'Wema Bank' },
+          },
+        }),
+      );
+
+      await liveService.createDedicatedAccount({ customerCode: 'CUS_1' });
+
+      const [, options] = fetchMock.mock.calls[0];
+      const body = JSON.parse(options.body as string);
+      expect(body.preferred_bank).toBe('wema-bank');
+    });
+
+    it('respects an explicit preferredBank override', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          status: true,
+          message: 'ok',
+          data: {
+            account_number: '1234567890',
+            account_name: 'A Campaign',
+            bank: { name: 'Titan Bank' },
+          },
+        }),
+      );
+
+      await service.createDedicatedAccount({
+        customerCode: 'CUS_1',
+        preferredBank: 'titan-paystack',
+      });
+
+      const [, options] = fetchMock.mock.calls[0];
+      const body = JSON.parse(options.body as string);
+      expect(body.preferred_bank).toBe('titan-paystack');
+    });
+
+    it('includes the subaccount code when provided, for settlement routing', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          status: true,
+          message: 'ok',
+          data: {
+            account_number: '1234567890',
+            account_name: 'A Campaign',
+            bank: { name: 'Test Bank' },
+          },
+        }),
+      );
+
+      await service.createDedicatedAccount({ customerCode: 'CUS_1', subaccountCode: 'ACCT_1' });
+
+      const [, options] = fetchMock.mock.calls[0];
+      const body = JSON.parse(options.body as string);
+      expect(body.subaccount).toBe('ACCT_1');
+    });
+
+    it('maps the Paystack response to camelCase fields', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({
+          status: true,
+          message: 'ok',
+          data: {
+            id: 10335717,
+            account_number: '1238459094',
+            account_name: 'TEST-MANAGED-ACCOUNT',
+            bank: { name: 'Test Bank' },
+          },
+        }),
+      );
+
+      const result = await service.createDedicatedAccount({ customerCode: 'CUS_1' });
+
+      expect(result).toEqual({
+        accountId: '10335717',
+        accountNumber: '1238459094',
+        accountName: 'TEST-MANAGED-ACCOUNT',
+        bankName: 'Test Bank',
+      });
+    });
+  });
+
+  describe('deactivateDedicatedAccount', () => {
+    it('sends a DELETE request to /dedicated_account/:id', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ status: true, message: 'ok', data: {} }));
+
+      await service.deactivateDedicatedAccount('10335717');
+
+      const [url, options] = fetchMock.mock.calls[0];
+      expect(url).toBe('https://api.paystack.co/dedicated_account/10335717');
+      expect(options.method).toBe('DELETE');
+    });
+
+    it('throws BadGatewayException when Paystack rejects the request', async () => {
+      fetchMock.mockResolvedValue(
+        jsonResponse({ status: false, message: 'Account not found' }, false, 404),
+      );
+
+      await expect(service.deactivateDedicatedAccount('bad_id')).rejects.toThrow(
+        BadGatewayException,
+      );
     });
   });
 

@@ -64,6 +64,36 @@ Verify a payment with Paystack server-side.
 
 ---
 
+## Persistent donation account (bank transfer)
+
+Every `LIVE` campaign is automatically provisioned a permanent Paystack Dedicated Virtual
+Account — a real bank account number donors can transfer to **at any time**, without calling
+`/donations/initiate` first (e.g. printed on a flyer, shown permanently on the campaign page,
+used by repeat/offline givers).
+
+It's returned as part of the campaign object from `GET /campaigns/:slug`:
+
+```json
+{
+  "donationAccountNumber": "9012345678",
+  "donationAccountBank": "Wema Bank",
+  "donationAccountName": "INFAQ-HELP SAVE THE LIFE OF OUR SISTER KAREEMAH"
+}
+```
+
+These fields are `null` until the campaign's first approval to `LIVE` (they're provisioned at
+that transition, same as the campaign's payout subaccount). They are **public** — safe to
+display to any visitor, unlike the campaign's payout bank details, which stay private to admins.
+
+Donations sent to this account do **not** require any API call from the frontend — Paystack
+sends a webhook the moment the transfer completes, which creates a normal `Donation` row
+(status `SUCCESSFUL`) automatically, usually within seconds. It then shows up in the regular
+donation feed, campaign stats, and the campaign owner gets an in-app notification, exactly like
+any other donation. There is no receipt email for these, since bank transfer senders don't have
+a captured email address.
+
+---
+
 ## GET `/campaigns/:id/donations`
 
 Public donation feed for a campaign. Returns a campaign-level summary (total raised, goal, percent funded, donor count) alongside the paginated donation history. Donor visibility settings are respected — anonymous donors always show as `"Anonymous"`.

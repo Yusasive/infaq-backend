@@ -149,6 +149,14 @@ Archive a campaign (any status).
 
 ---
 
+### Donation account provisioning & rotation
+
+`POST /admin/campaigns/:id/donation-account/provision` (backfill) and
+`POST /admin/campaigns/:id/donation-account/regenerate` (rotate, `SUPER_ADMIN` only) — see
+[admin-donation-account.md](./admin-donation-account.md) for full request/response details.
+
+---
+
 ### POST `/admin/campaigns/:id/updates`
 
 Post a campaign update. Notifies opted-in donors via email.
