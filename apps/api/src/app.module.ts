@@ -2,7 +2,7 @@ import { Module, MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AppController } from './app.controller';
 import { ConfigModule, ConfigService } from '@nestjs/config';
-import { ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 
 import { AuditLogsModule } from './modules/audit-logs/audit-logs.module';
@@ -74,15 +74,25 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
     }),
 
     // ── Rate Limiting ──────────────────────────────────────────────────────
+    // IMPORTANT: ThrottlerGuard checks a route against EVERY named throttler below,
+    // not just the one its own @Throttle() decorator names — @Throttle({ auth: {...} })
+    // only overrides the 'auth' entry FOR THAT ROUTE; the route is still also checked
+    // against 'donation' and 'submit' using THEIR module-level defaults, unless those
+    // are skipped too. So the baseline here must be a harmless, non-binding ceiling
+    // (same as 'default') for every named throttler — the real, tight limits live on
+    // the specific @Throttle(...) decorators in auth.controller.ts / campaigns.controller.ts
+    // / donations.controller.ts, which override both limit AND ttl for that one route.
+    // Do NOT tighten the baselines below — that would rate-limit every unmarked route
+    // in the app (e.g. GET /campaigns) down to whatever the strictest baseline is.
     ThrottlerModule.forRootAsync({
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: (_config: ConfigService) => ({
         throttlers: [
           { name: 'default', ttl: 60000, limit: 100 },
-          { name: 'auth', ttl: 60000, limit: 5 },
-          { name: 'donation', ttl: 60000, limit: 10 },
-          { name: 'submit', ttl: 86400000, limit: 3 },
+          { name: 'auth', ttl: 60000, limit: 100 },
+          { name: 'donation', ttl: 60000, limit: 100 },
+          { name: 'submit', ttl: 60000, limit: 100 },
         ],
       }),
     }),
@@ -107,10 +117,17 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
   providers: [
     PrismaService,
     RedisService,
+    // Order matters — Nest runs multiple APP_GUARDs in registration order.
+    // ThrottlerGuard runs FIRST so flood traffic (e.g. a scripted registration/campaign
+    // spam attack) gets rejected before spending any JWT-verification or DB work on it,
+    // and so it applies uniformly to unauthenticated routes like /auth/register too.
+    // The @Throttle(...) decorators already exist on individual routes (auth, campaign
+    // submit, donation, contact) — this guard is what actually enforces them; without it
+    // registered, those decorators are inert.
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
     // Fail-closed by default: every route requires a valid JWT + admin identity
     // re-validation unless explicitly opted out with @Public(), instead of relying
-    // on every controller remembering to add @UseGuards(...). Order matters — Nest
-    // runs multiple APP_GUARDs in registration order, and RolesGuard/AdminIdentityGuard
+    // on every controller remembering to add @UseGuards(...). RolesGuard/AdminIdentityGuard
     // both read `request.user`, which JwtAuthGuard must set first.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
