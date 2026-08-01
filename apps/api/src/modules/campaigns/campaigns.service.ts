@@ -73,7 +73,10 @@ export class CampaignsService {
         orderBy,
         skip,
         take,
-        include: { _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } } },
+        include: {
+          createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+          _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
+        },
       }),
       this.prisma.campaign.count({ where }),
     ]);
@@ -109,6 +112,7 @@ export class CampaignsService {
     const campaign = await this.prisma.campaign.findFirst({
       where: { slug, deletedAt: null },
       include: {
+        createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
         milestones: { orderBy: { targetKobo: 'asc' } },
         updates: { orderBy: { createdAt: 'desc' }, take: 5 },
         documents: true,
