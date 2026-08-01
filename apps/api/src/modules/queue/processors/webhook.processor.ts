@@ -4,8 +4,10 @@ import { Job, Queue } from 'bullmq';
 import { WebhookJob } from '@infaq/types';
 import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
+import { NotificationsService } from '../../notifications/notifications.service';
 import { QUEUE_NAMES } from '../queue.constants';
-import { DonationStatus, WithdrawalStatus } from '@prisma/client';
+import { DonationStatus, WithdrawalStatus, NotificationType } from '@prisma/client';
+import { formatKoboToNaira } from '../../../common/utils/money.util';
 import { DlqJob } from './dlq.processor';
 
 @Injectable()
@@ -16,6 +18,7 @@ export class WebhookProcessor extends WorkerHost {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
+    private readonly notifications: NotificationsService,
     @InjectQueue(QUEUE_NAMES.DLQ) private readonly dlqQueue: Queue<DlqJob>,
   ) {
     super();
@@ -73,7 +76,16 @@ export class WebhookProcessor extends WorkerHost {
     const donation = await this.prisma.donation.findUnique({
       where: { gatewayReference: reference },
     });
-    if (!donation || donation.status === DonationStatus.SUCCESSFUL) return;
+
+    if (!donation) {
+      // No PENDING row was pre-created via /donations/initiate — this happens for a
+      // persistent Dedicated Virtual Account transfer, which donors send to directly.
+      if (data['channel'] === 'dedicated_nuban') {
+        await this.handleDedicatedAccountCharge(data, reference);
+      }
+      return;
+    }
+    if (donation.status === DonationStatus.SUCCESSFUL) return;
 
     await this.prisma.donation.update({
       where: { gatewayReference: reference },
@@ -83,6 +95,64 @@ export class WebhookProcessor extends WorkerHost {
     // Invalidate campaign stats cache
     await this.redis.delPattern(`campaign:stats:${donation.campaignId}`);
     await this.redis.del('platform:stats');
+  }
+
+  // Synthesizes a Donation record directly from a webhook payload, mirroring
+  // handleSubscriptionCharge below — there's no pre-existing PENDING row to match
+  // against since the donor transferred straight to the campaign's Dedicated Virtual
+  // Account instead of going through /donations/initiate.
+  private async handleDedicatedAccountCharge(
+    data: Record<string, unknown>,
+    reference: string,
+  ): Promise<void> {
+    const customer = data['customer'] as Record<string, unknown> | undefined;
+    const customerCode = customer?.['customer_code'] as string | undefined;
+    if (!customerCode) return;
+
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { donationAccountCustomerCode: customerCode },
+    });
+    if (!campaign) {
+      this.logger.warn(`Dedicated account charge for unknown customer_code: ${customerCode}`);
+      return;
+    }
+
+    // Idempotency — Paystack may redeliver the same webhook
+    const existing = await this.prisma.donation.findUnique({
+      where: { gatewayReference: reference },
+    });
+    if (existing) return;
+
+    const amountKobo = BigInt((data['amount'] as number) ?? 0);
+    const authorization = data['authorization'] as Record<string, unknown> | undefined;
+    const senderName = (authorization?.['sender_name'] as string) || 'Bank Transfer Donor';
+
+    const created = await this.prisma.donation.create({
+      data: {
+        campaignId: campaign.id,
+        donorId: null,
+        amountKobo,
+        currency: 'NGN',
+        feeCoveredKobo: 0n,
+        netAmountKobo: amountKobo,
+        paymentGateway: 'PAYSTACK',
+        gatewayReference: reference,
+        status: DonationStatus.SUCCESSFUL,
+        donorName: senderName,
+        visibility: 'PUBLIC_ALL',
+      },
+    });
+
+    await this.redis.delPattern(`campaign:stats:${campaign.id}`);
+    await this.redis.del('platform:stats');
+
+    await this.notifications.createNotification({
+      userId: campaign.createdById,
+      type: NotificationType.DONATION_RECEIVED,
+      title: 'New donation received',
+      body: `${senderName} donated ${formatKoboToNaira(amountKobo)} to your campaign "${campaign.title}"`,
+      metadata: { campaignId: campaign.id, donationId: created.id },
+    });
   }
 
   private async handleSubscriptionCharge(data: Record<string, unknown>): Promise<void> {

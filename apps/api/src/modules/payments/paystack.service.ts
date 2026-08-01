@@ -49,6 +49,17 @@ interface PaystackSubaccountResponse {
   subaccountCode: string;
 }
 
+interface PaystackCustomerResponse {
+  customerCode: string;
+}
+
+interface PaystackDedicatedAccountResponse {
+  accountId: string;
+  accountNumber: string;
+  accountName: string;
+  bankName: string;
+}
+
 type SubaccountSettlementSchedule = 'auto' | 'weekly' | 'monthly' | 'manual';
 
 @Injectable()
@@ -355,6 +366,54 @@ export class PaystackService {
         percentage_charge: params.percentageCharge,
       }),
     });
+  }
+
+  async createCustomer(params: {
+    email: string;
+    firstName: string;
+    lastName: string;
+  }): Promise<PaystackCustomerResponse> {
+    const data = await this.request<{ customer_code: string }>('POST', '/customer', {
+      email: params.email,
+      first_name: params.firstName,
+      last_name: params.lastName,
+    });
+    return { customerCode: data.customer_code };
+  }
+
+  async createDedicatedAccount(params: {
+    customerCode: string;
+    subaccountCode?: string;
+    preferredBank?: string;
+  }): Promise<PaystackDedicatedAccountResponse> {
+    // Paystack test-mode keys only support the "test-bank" DVA provider — "wema-bank" /
+    // "titan-paystack" etc. are live-mode only and fail with "not available in test mode".
+    // Auto-detect from the key prefix so this can't be misconfigured per environment.
+    const defaultBank = this.secretKey.startsWith('sk_test_') ? 'test-bank' : 'wema-bank';
+
+    const data = await this.request<{
+      id: number;
+      account_number: string;
+      account_name: string;
+      bank: { name: string };
+    }>('POST', '/dedicated_account', {
+      customer: params.customerCode,
+      preferred_bank: params.preferredBank ?? defaultBank,
+      ...(params.subaccountCode && { subaccount: params.subaccountCode }),
+    });
+    return {
+      accountId: String(data.id),
+      accountNumber: data.account_number,
+      accountName: data.account_name,
+      bankName: data.bank.name,
+    };
+  }
+
+  // Unassigns a Dedicated Virtual Account — used when rotating a campaign's donation
+  // account. Paystack keeps the account record but marks it unassigned/inactive; it no
+  // longer forwards inbound transfers.
+  async deactivateDedicatedAccount(accountId: string): Promise<void> {
+    await this.request('DELETE', `/dedicated_account/${accountId}`);
   }
 
   async resolveAccountNumber(

@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import {
   Injectable,
   BadRequestException,
@@ -12,11 +13,12 @@ import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PaystackService } from '../payments/paystack.service';
 import { decrypt } from '../../common/utils/crypto.util';
-import { EmailJobType } from '@infaq/types';
+import { EmailJobType, JwtPayload } from '@infaq/types';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { AuditCategory } from '@prisma/client';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
 // ── Permitted state transitions ─────────────────────────────────────────────
 
@@ -44,6 +46,14 @@ interface TransitionOptions {
   rejectionReason?: string;
   note?: string;
   adminId?: string;
+}
+
+interface DonationAccountResult {
+  accountId: string;
+  accountNumber: string;
+  bankName: string;
+  accountName: string;
+  customerCode: string;
 }
 
 @Injectable()
@@ -97,6 +107,18 @@ export class CampaignVerificationService {
       subaccountCode = await this.provisionSubaccount(campaign);
     }
 
+    // Provision a persistent Paystack Dedicated Virtual Account the first time a campaign
+    // goes LIVE, same rationale as the subaccount above — external API call outside the
+    // Prisma transaction, guarded by !campaign.donationAccountNumber so it retries cleanly
+    // on the next approval attempt if the DB transaction below fails.
+    let donationAccount: DonationAccountResult | undefined;
+    if (targetStatus === CampaignStatus.LIVE && !campaign.donationAccountNumber) {
+      donationAccount = await this.provisionDonationAccount(
+        campaign,
+        subaccountCode ?? campaign.subaccountCode ?? undefined,
+      );
+    }
+
     const reviewAction = this.resolveReviewAction(campaign.status, targetStatus);
     const campaignUpdate = this.buildCampaignUpdate(
       campaign,
@@ -104,6 +126,7 @@ export class CampaignVerificationService {
       actorId,
       options,
       subaccountCode,
+      donationAccount,
     );
 
     const [updated] = await this.prisma.$transaction([
@@ -219,6 +242,146 @@ export class CampaignVerificationService {
     return this.transitionStatus(campaignId, adminId, CampaignStatus.ARCHIVED, { note });
   }
 
+  // ── Donation account (Dedicated Virtual Account) — backfill + rotation ────
+
+  // Backfills a donation account for a campaign that went LIVE before this feature existed
+  // (or whose automatic provisioning failed at approval time). No-ops with 409 if one
+  // already exists — use regenerateDonationAccount to rotate it instead.
+  async provisionDonationAccountForCampaign(
+    campaignId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    if (campaign.donationAccountNumber) {
+      throw new ConflictException(
+        'Campaign already has a donation account — use regenerate to rotate it',
+      );
+    }
+    if (!campaign.subaccountCode) {
+      throw new BadRequestException(
+        'Campaign must have a Paystack subaccount before a donation account can be provisioned (approve it to LIVE first)',
+      );
+    }
+
+    const donationAccount = await this.provisionDonationAccount(campaign, campaign.subaccountCode);
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: {
+        donationAccountId: donationAccount.accountId,
+        donationAccountNumber: donationAccount.accountNumber,
+        donationAccountBank: donationAccount.bankName,
+        donationAccountName: donationAccount.accountName,
+        donationAccountCustomerCode: donationAccount.customerCode,
+      },
+    });
+
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DONATION_ACCOUNT_PROVISIONED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Backfilled donation account for campaign "${campaign.title}": ${donationAccount.accountNumber}`,
+      metadata: { accountNumber: donationAccount.accountNumber },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
+  // Rotates a campaign's donation account — e.g. the account details leaked or need to be
+  // reissued. Creates the NEW account first (Paystack would otherwise just return the
+  // existing DVA for the same customer, so provisionDonationAccount mints a fresh customer
+  // each call) and only deactivates the OLD one after the new one is confirmed live, so
+  // there's never a window with no active receiving account.
+  async regenerateDonationAccount(
+    campaignId: string,
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    if (!campaign.donationAccountNumber || !campaign.donationAccountId) {
+      throw new BadRequestException(
+        'Campaign has no donation account to regenerate — provision one first',
+      );
+    }
+
+    const oldAccountNumber = campaign.donationAccountNumber;
+    const oldAccountId = campaign.donationAccountId;
+
+    const donationAccount = await this.provisionDonationAccount(
+      campaign,
+      campaign.subaccountCode ?? undefined,
+    );
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: {
+        donationAccountId: donationAccount.accountId,
+        donationAccountNumber: donationAccount.accountNumber,
+        donationAccountBank: donationAccount.bankName,
+        donationAccountName: donationAccount.accountName,
+        donationAccountCustomerCode: donationAccount.customerCode,
+      },
+    });
+
+    try {
+      await this.paystack.deactivateDedicatedAccount(oldAccountId);
+    } catch (err) {
+      // Not fatal — the new account is already live and receiving funds. A stale old
+      // account number could theoretically still accept a transfer; log loudly so an
+      // admin can deactivate it manually via the Paystack dashboard if this happens.
+      this.logger.error(
+        `Failed to deactivate old donation account ${oldAccountId} for campaign ${campaignId}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+
+    await this.notifications.createNotification({
+      userId: campaign.createdById,
+      type: NotificationType.SYSTEM,
+      title: 'Your campaign donation account was updated',
+      body: `An administrator regenerated the bank transfer account for your campaign "${campaign.title}". The old account number (${oldAccountNumber}) no longer accepts transfers — update any printed materials with the new details.`,
+      metadata: { campaignId, oldAccountNumber, newAccountNumber: donationAccount.accountNumber },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DONATION_ACCOUNT_REGENERATED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Regenerated donation account for campaign "${campaign.title}" (${oldAccountNumber} → ${donationAccount.accountNumber}): ${reason}`,
+      metadata: {
+        oldAccountNumber,
+        newAccountNumber: donationAccount.accountNumber,
+        reason,
+      },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
   // ── Private helpers ───────────────────────────────────────────────────────
 
   private async checkConcurrentReview(campaign: Campaign, adminId: string): Promise<void> {
@@ -260,12 +423,39 @@ export class CampaignVerificationService {
     return subaccountCode;
   }
 
+  // Synthetic per-provisioning-attempt email — NOT the campaign owner's real email.
+  // Paystack returns the EXISTING customer_code (and thus the EXISTING DVA) when an email
+  // already has a customer record — a random suffix guarantees a brand-new customer (and
+  // therefore a brand-new DVA) on every call, which regenerateDonationAccount relies on to
+  // actually rotate the account rather than getting the old one back.
+  private async provisionDonationAccount(
+    campaign: Campaign,
+    subaccountCode: string | undefined,
+  ): Promise<DonationAccountResult> {
+    const suffix = randomBytes(4).toString('hex');
+    const { customerCode } = await this.paystack.createCustomer({
+      email: `donation+${campaign.id}-${suffix}@infaq.ng`,
+      firstName: campaign.title.slice(0, 50),
+      lastName: 'Campaign',
+    });
+
+    const { accountId, accountNumber, accountName, bankName } =
+      await this.paystack.createDedicatedAccount({ customerCode, subaccountCode });
+
+    this.logger.log(
+      `Dedicated donation account created for campaign ${campaign.id}: ${accountNumber} (${bankName})`,
+    );
+
+    return { accountId, accountNumber, bankName, accountName, customerCode };
+  }
+
   private buildCampaignUpdate(
     campaign: Campaign,
     targetStatus: CampaignStatus,
     actorId: string,
     options: TransitionOptions,
     subaccountCode?: string,
+    donationAccount?: DonationAccountResult,
   ): Prisma.CampaignUpdateInput {
     const base: Prisma.CampaignUpdateInput = { status: targetStatus };
     const maxResubmissions = this.config.get<number>('MAX_CAMPAIGN_RESUBMISSIONS', 3);
@@ -281,6 +471,13 @@ export class CampaignVerificationService {
           verifiedById: actorId,
           reviewedAt: new Date(),
           ...(subaccountCode && { subaccountCode }),
+          ...(donationAccount && {
+            donationAccountId: donationAccount.accountId,
+            donationAccountNumber: donationAccount.accountNumber,
+            donationAccountBank: donationAccount.bankName,
+            donationAccountName: donationAccount.accountName,
+            donationAccountCustomerCode: donationAccount.customerCode,
+          }),
         };
 
       case CampaignStatus.REJECTED: {

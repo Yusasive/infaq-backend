@@ -77,6 +77,18 @@ export class DeleteCampaignDto {
   reason: string;
 }
 
+export class RegenerateDonationAccountDto {
+  @ApiProperty({
+    description:
+      "Reason for rotating this campaign's donation account — stored in the audit log and shown to the campaign owner. The old account number stops accepting transfers immediately once the new one is confirmed live.",
+    example: 'Account details were exposed publicly and need to be reissued',
+    minLength: 10,
+  })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}
+
 export class BulkDeleteCampaignsDto {
   @ApiProperty({
     type: [String],

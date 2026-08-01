@@ -149,6 +149,30 @@ export class AdminService {
     return this.verificationService.approve(campaignId, adminId, 'Admin-direct publish');
   }
 
+  // ── Donation account (Dedicated Virtual Account) ───────────────────────────
+
+  async provisionDonationAccount(campaignId: string, actor: JwtPayload, clientInfo?: ClientInfo) {
+    return this.verificationService.provisionDonationAccountForCampaign(
+      campaignId,
+      actor,
+      clientInfo,
+    );
+  }
+
+  async regenerateDonationAccount(
+    campaignId: string,
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    return this.verificationService.regenerateDonationAccount(
+      campaignId,
+      reason,
+      actor,
+      clientInfo,
+    );
+  }
+
   // ── Hard delete (SUPER_ADMIN only) ─────────────────────────────────────────
   // Permanently removes a campaign row and its non-financial children.
   // Blocked outright if any donation/withdrawal/recurring-plan history exists —
