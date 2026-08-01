@@ -20,6 +20,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { Request } from 'express';
 import { createHmac, timingSafeEqual } from 'crypto';
+import { SkipThrottle } from '@nestjs/throttler';
 
 import { PaystackService } from './paystack.service';
 import { Public } from '../../common/decorators/public.decorator';
@@ -27,6 +28,10 @@ import { WebhookJob } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue/queue.constants';
 import { ConfigService } from '@nestjs/config';
 
+// Never rate-limited: every request here is HMAC-signature-verified before anything else
+// runs, so there's no abuse surface — but a false-positive 429 would silently drop a real
+// payment confirmation from Paystack, which is far worse than any plausible flood risk.
+@SkipThrottle()
 @ApiTags('Payments')
 @Controller('webhooks')
 export class WebhooksController {

@@ -33,6 +33,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { IsCampaignerGuard } from '../auth/guards/is-campaigner.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload } from '@infaq/types';
 
 @ApiTags('Campaigns')
@@ -199,8 +200,12 @@ export class CampaignsController {
       },
     },
   })
-  create(@CurrentUser() user: JwtPayload, @Body() dto: CreateCampaignDto) {
-    return this.campaignsService.create(user.sub, dto);
+  create(
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: CreateCampaignDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.campaignsService.create(user.sub, dto, clientInfo);
   }
 
   @Patch('campaigns/:id')

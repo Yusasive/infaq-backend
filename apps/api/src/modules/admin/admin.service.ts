@@ -56,20 +56,33 @@ export class AdminService {
     const cached = await this.redis.getJson(cacheKey);
     if (cached) return cached;
 
-    const [pendingReviewCount, liveCampaignCount, totalRaised, pendingWithdrawals] =
-      await this.prisma.$transaction([
-        this.prisma.campaign.count({ where: { status: 'PENDING_REVIEW', deletedAt: null } }),
-        this.prisma.campaign.count({ where: { status: 'LIVE', deletedAt: null } }),
-        this.prisma.donation.aggregate({
-          where: { status: 'SUCCESSFUL' },
-          _sum: { amountKobo: true },
-        }),
-        this.prisma.withdrawal.aggregate({
-          where: { status: 'PENDING' },
-          _sum: { amountKobo: true },
-          _count: true,
-        }),
-      ]);
+    const last24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+    const [
+      pendingReviewCount,
+      liveCampaignCount,
+      totalRaised,
+      pendingWithdrawals,
+      newUsersLast24h,
+      newCampaignsLast24h,
+    ] = await this.prisma.$transaction([
+      this.prisma.campaign.count({ where: { status: 'PENDING_REVIEW', deletedAt: null } }),
+      this.prisma.campaign.count({ where: { status: 'LIVE', deletedAt: null } }),
+      this.prisma.donation.aggregate({
+        where: { status: 'SUCCESSFUL' },
+        _sum: { amountKobo: true },
+      }),
+      this.prisma.withdrawal.aggregate({
+        where: { status: 'PENDING' },
+        _sum: { amountKobo: true },
+        _count: true,
+      }),
+      // Signup/campaign volume in the last 24h — a burst here is the first sign of a
+      // scripted attack; cross-reference with /admin/audit-logs (category=AUTH, action=
+      // AUTH_REGISTER or category=CAMPAIGN, action=CAMPAIGN_CREATED) to see IPs/timing.
+      this.prisma.user.count({ where: { createdAt: { gte: last24h } } }),
+      this.prisma.campaign.count({ where: { createdAt: { gte: last24h }, deletedAt: null } }),
+    ]);
 
     const stats = {
       pendingReviewCount,
@@ -77,6 +90,8 @@ export class AdminService {
       totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       pendingWithdrawalsCount: pendingWithdrawals._count,
       pendingWithdrawalsAmountKobo: (pendingWithdrawals._sum.amountKobo ?? 0n).toString(),
+      newUsersLast24h,
+      newCampaignsLast24h,
     };
 
     await this.redis.setJson(cacheKey, stats, 60);

@@ -28,6 +28,10 @@ import {
 } from './dto/update-campaign.dto';
 import { QueryCampaignsDto, CampaignSortBy } from './dto/query-campaigns.dto';
 import { PostCampaignUpdateDto } from '../admin/dto/admin-campaign.dto';
+import { AuditLogsService } from '../audit-logs/audit-logs.service';
+import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
+import { AuditCategory } from '@prisma/client';
+import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
 @Injectable()
 export class CampaignsService {
@@ -39,6 +43,7 @@ export class CampaignsService {
     private readonly notifications: NotificationsService,
     private readonly config: ConfigService,
     private readonly paystack: PaystackService,
+    private readonly auditLogs: AuditLogsService,
   ) {}
 
   // ── Public: List live campaigns ───────────────────────────────────────────
@@ -160,7 +165,7 @@ export class CampaignsService {
 
   // ── Campaigner: Create draft ───────────────────────────────────────────────
 
-  async create(userId: string, dto: CreateCampaignDto): Promise<Campaign> {
+  async create(userId: string, dto: CreateCampaignDto, clientInfo?: ClientInfo): Promise<Campaign> {
     const slug = generateSlug(dto.title);
     const story = sanitizeHtml(dto.story);
 
@@ -198,6 +203,19 @@ export class CampaignsService {
     await this.prisma.user.update({
       where: { id: userId },
       data: { isCampaigner: true },
+    });
+
+    // IP/UA trail for abuse investigation — a burst of campaigns from the same IP is
+    // visible via GET /admin/audit-logs?category=CAMPAIGN&action=CAMPAIGN_CREATED.
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_CREATED,
+      targetType: 'Campaign',
+      targetId: campaign.id,
+      description: `Created campaign "${campaign.title}" (${campaign.slug})`,
+      metadata: { title: campaign.title, slug: campaign.slug },
+      ...clientInfo,
     });
 
     return campaign;
