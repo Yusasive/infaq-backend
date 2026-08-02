@@ -57,7 +57,9 @@ async function main() {
   console.log(`  INVALID (undecryptable):      ${counts.INVALID}`);
 
   if (invalid.length) {
-    console.log(`\nAffected rows (accountNumber is not encrypted — reprovision/withdrawal will 400/500 on these):`);
+    console.log(
+      `\nAffected rows (accountNumber is not encrypted — reprovision/withdrawal will 400/500 on these):`,
+    );
     for (const row of invalid) {
       console.log(
         `  campaign=${row.campaign.id} "${row.campaign.title}" ` +
