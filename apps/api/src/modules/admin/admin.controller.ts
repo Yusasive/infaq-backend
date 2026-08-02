@@ -36,6 +36,8 @@ import {
   DeleteCampaignDto,
   BulkDeleteCampaignsDto,
   RegenerateDonationAccountDto,
+  ReprovisionPaymentAccountsDto,
+  BulkReprovisionPaymentAccountsDto,
   HistoricalImportDto,
 } from './dto/admin-campaign.dto';
 import { InviteAdminDto } from './dto/invite-admin.dto';
@@ -241,7 +243,7 @@ export class AdminController {
     },
   })
   createAdminCampaign(@CurrentUser() user: JwtPayload, @Body() dto: AdminCreateCampaignDto) {
-    return this.campaignsService.create(user.sub, dto);
+    return this.campaignsService.create(user.sub, dto, undefined, 'ADMIN');
   }
 
   @Post('campaigns/:id/publish')
@@ -517,6 +519,89 @@ export class AdminController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.adminService.regenerateDonationAccount(id, dto.reason, user, clientInfo);
+  }
+
+  @Post('campaigns/:id/payment-accounts/reprovision')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: "Rotate a single campaign's Paystack subaccount + donation account (SUPER_ADMIN only)",
+    description:
+      'Creates a brand-new Paystack subaccount AND a new donation account (Dedicated Virtual Account) ' +
+      'together, then deactivates the old DVA (best-effort — expected to fail harmlessly if it belongs ' +
+      'to a retired Paystack account). Use this for one campaign at a time; use the bulk endpoint below ' +
+      'to sweep every LIVE campaign after a Paystack key rotation. 400 if the campaign is not LIVE. ' +
+      'The campaign owner is notified that their bank transfer details changed.',
+  })
+  @ApiBody({ type: ReprovisionPaymentAccountsDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          subaccountCode: 'ACCT_example',
+          donationAccountNumber: '1234567890',
+          donationAccountBank: 'Wema Bank',
+        },
+      },
+    },
+  })
+  reprovisionPaymentAccounts(
+    @Param('id') id: string,
+    @Body() dto: ReprovisionPaymentAccountsDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.reprovisionPaymentAccounts(id, dto.reason, user, clientInfo);
+  }
+
+  @Post('campaigns/payment-accounts/bulk-reprovision')
+  @HttpCode(HttpStatus.OK)
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: 'Bulk re-create Paystack subaccounts + donation accounts (SUPER_ADMIN only)',
+    description:
+      'For use after rotating Paystack API keys / switching Paystack accounts, which orphans every ' +
+      'previously provisioned subaccountCode and donation account. Re-creates BOTH under the current ' +
+      'keys for the given campaign IDs, or for every LIVE campaign with a subaccount code if none are ' +
+      'given. Each campaign is processed independently — a bad ID or missing bank details is reported ' +
+      'per-item in the results array instead of failing the whole batch. Campaign owners are notified ' +
+      'that their donation account number changed.',
+  })
+  @ApiBody({ type: BulkReprovisionPaymentAccountsDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          total: 3,
+          reprovisionedCount: 2,
+          failedCount: 1,
+          results: [
+            { campaignId: 'cuid_1', reprovisioned: true },
+            { campaignId: 'cuid_2', reprovisioned: true },
+            {
+              campaignId: 'cuid_3',
+              reprovisioned: false,
+              error: 'Campaign must have verified bank details before going LIVE',
+            },
+          ],
+        },
+      },
+    },
+  })
+  bulkReprovisionPaymentAccounts(
+    @Body() dto: BulkReprovisionPaymentAccountsDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.bulkReprovisionPaymentAccounts(
+      dto.campaignIds,
+      dto.reason,
+      user,
+      clientInfo,
+    );
   }
 
   @Post('campaigns/:id/updates')

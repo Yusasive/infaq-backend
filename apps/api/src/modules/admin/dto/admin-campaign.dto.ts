@@ -130,6 +130,43 @@ export class HistoricalImportItemDto {
   campaignId: string;
 }
 
+export class ReprovisionPaymentAccountsDto {
+  @ApiProperty({
+    description:
+      "Reason for rotating this campaign's subaccount and donation account — stored in the audit log.",
+    example: 'Paystack account migrated 2026-08-02 — old subaccount/DVA are orphaned',
+    minLength: 10,
+  })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}
+
+export class BulkReprovisionPaymentAccountsDto {
+  @ApiPropertyOptional({
+    type: [String],
+    description:
+      'Campaign IDs to reprovision (max 100 per request). If omitted, every LIVE campaign with a ' +
+      'Paystack subaccount code is targeted — use this for a full sweep after rotating Paystack API keys.',
+    example: ['cuid_1', 'cuid_2'],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  campaignIds?: string[];
+
+  @ApiProperty({
+    description:
+      'Reason for reprovisioning — stored in the audit log (e.g. "Paystack API keys rotated 2026-08-02").',
+    example: 'Paystack account migrated 2026-08-02 — old subaccounts/DVAs are orphaned',
+    minLength: 10,
+  })
+  @IsString()
+  @MinLength(10)
+  reason: string;
+}
+
 export class HistoricalImportDto {
   @ApiProperty({
     type: [HistoricalImportItemDto],
