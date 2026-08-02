@@ -6,6 +6,10 @@
       "@infaq/types": ["../../packages/types/src"]
     }
   },
-  "include": ["prisma/seed.ts"],
+  "include": [
+    "prisma/seed.ts",
+    "prisma/reconcile-paystack.ts",
+    "prisma/check-bank-detail-encryption.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }

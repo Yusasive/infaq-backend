@@ -12,8 +12,10 @@ import {
   ReviewAction,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { encrypt } from '../src/common/utils/crypto.util';
 
 const prisma = new PrismaClient();
+const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -616,12 +618,15 @@ async function main() {
 
     // Bank details
     if (seed.bank) {
+      if (!ENCRYPTION_KEY) {
+        throw new Error('ENCRYPTION_KEY env var is required to seed campaign bank details');
+      }
       await prisma.campaignBankDetail.upsert({
         where: { campaignId: campaign.id },
         update: {},
         create: {
           campaignId: campaign.id,
-          accountNumber: seed.bank.accountNumber,
+          accountNumber: encrypt(seed.bank.accountNumber, ENCRYPTION_KEY),
           bankCode: seed.bank.bankCode,
           bankName: seed.bank.bankName,
           accountName: seed.bank.accountName,

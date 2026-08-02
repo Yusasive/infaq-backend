@@ -499,10 +499,19 @@ export class CampaignVerificationService {
       throw new BadRequestException('Campaign must have verified bank details before going LIVE');
     }
 
-    const accountNumber = decrypt(
-      bankDetails.accountNumber,
-      this.config.getOrThrow('ENCRYPTION_KEY'),
-    );
+    let accountNumber: string;
+    try {
+      accountNumber = decrypt(bankDetails.accountNumber, this.config.getOrThrow('ENCRYPTION_KEY'));
+    } catch (err) {
+      this.logger.error(
+        `Failed to decrypt bank details for campaign ${campaign.id} (bankDetail ${bankDetails.id}): ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw new BadRequestException(
+        'Stored bank details for this campaign could not be decrypted — they may be corrupted ' +
+          'or were never properly encrypted. Ask the campaign owner to re-submit their bank details.',
+      );
+    }
 
     const platformFeePercent = this.config.get<number>('PLATFORM_FEE_PERCENT', 0);
 
