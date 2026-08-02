@@ -578,10 +578,13 @@ export class CampaignVerificationService {
   ): Promise<DonationAccountResult> {
     const suffix = randomBytes(4).toString('hex');
 
+    // Paystack renders the DVA's bank-facing name as "<lastName> <firstName>" — leaving
+    // lastName blank keeps the visible name to exactly what's in firstName, since any fixed
+    // word here (e.g. a literal "Campaign") shows up prepended on every account.
     const { customerCode } = await this.paystack.createCustomer({
       email: `donation+${campaign.id}-${suffix}@infaq.ng`,
       firstName: (campaign.donationAccountDisplayName ?? campaign.title).slice(0, 50),
-      lastName: 'Campaign',
+      lastName: '',
       phone: PLATFORM_PAYSTACK_CUSTOMER_PHONE,
     });
 
