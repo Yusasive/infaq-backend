@@ -538,10 +538,18 @@ export class CampaignVerificationService {
     subaccountCode: string | undefined,
   ): Promise<DonationAccountResult> {
     const suffix = randomBytes(4).toString('hex');
+    const owner = await this.prisma.user.findUnique({
+      where: { id: campaign.createdById },
+      select: { phone: true },
+    });
+    const phone =
+      owner?.phone ?? this.config.get<string>('PLATFORM_SUPPORT_PHONE', '+2340000000000');
+
     const { customerCode } = await this.paystack.createCustomer({
       email: `donation+${campaign.id}-${suffix}@infaq.ng`,
       firstName: campaign.title.slice(0, 50),
       lastName: 'Campaign',
+      phone,
     });
 
     const { accountId, accountNumber, accountName, bankName } =

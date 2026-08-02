@@ -372,11 +372,13 @@ export class PaystackService {
     email: string;
     firstName: string;
     lastName: string;
+    phone: string;
   }): Promise<PaystackCustomerResponse> {
     const data = await this.request<{ customer_code: string }>('POST', '/customer', {
       email: params.email,
       first_name: params.firstName,
       last_name: params.lastName,
+      phone: params.phone,
     });
     return { customerCode: data.customer_code };
   }
