@@ -578,13 +578,24 @@ export class CampaignVerificationService {
   ): Promise<DonationAccountResult> {
     const suffix = randomBytes(4).toString('hex');
 
-    // Paystack renders the DVA's bank-facing name as "<lastName> <firstName>" — leaving
-    // lastName blank keeps the visible name to exactly what's in firstName, since any fixed
-    // word here (e.g. a literal "Campaign") shows up prepended on every account.
+    // Paystack renders the DVA's bank-facing name as "<lastName> <firstName>", and
+    // /dedicated_account rejects a customer whose last_name is empty/whitespace/
+    // punctuation-only ("last_name is required ... must not be empty"), even though
+    // /customer itself accepts it. Splitting the display name on its first word and
+    // feeding that back as lastName + the remainder as firstName reconstructs the exact
+    // original name in that order, instead of prepending a fixed word (e.g. "Campaign")
+    // or a stray single letter on every account.
+    const displayName = (campaign.donationAccountDisplayName ?? campaign.title).slice(0, 50);
+    const [firstWord, ...restWords] = displayName.trim().split(/\s+/).filter(Boolean);
+    // Single-word (or unparseable) titles have no "rest" to use as firstName, which
+    // Paystack requires non-empty too. Fall back to the word's first letter there —
+    // a 1-char addition is the smallest deviation from the original name possible.
+    const lastName = firstWord || 'A';
+    const firstName = restWords.length > 0 ? restWords.join(' ') : lastName.charAt(0);
     const { customerCode } = await this.paystack.createCustomer({
       email: `donation+${campaign.id}-${suffix}@infaq.ng`,
-      firstName: (campaign.donationAccountDisplayName ?? campaign.title).slice(0, 50),
-      lastName: '',
+      firstName,
+      lastName,
       phone: PLATFORM_PAYSTACK_CUSTOMER_PHONE,
     });
 
