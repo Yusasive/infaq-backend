@@ -208,6 +208,7 @@ describe('PaystackService', () => {
         email: 'donation+cmp_1@infaq.ng',
         firstName: 'Campaign',
         lastName: 'Campaign',
+        phone: '+2340000000000',
       });
 
       expect(result).toEqual({ customerCode: 'CUS_1' });

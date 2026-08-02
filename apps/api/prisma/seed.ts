@@ -12,8 +12,23 @@ import {
   ReviewAction,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { createCipheriv, randomBytes, CipherGCM } from 'crypto';
 
 const prisma = new PrismaClient();
+const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY;
+
+// Duplicated from src/common/utils/crypto.util.ts — this script is compiled standalone via
+// tsconfig.seed.json with --rootDir ./prisma, so it can't import across that boundary.
+// Ciphertext format: "gcm:<iv_hex>:<authtag_hex>:<encrypted_hex>", must stay in sync with
+// the decrypt() counterpart in crypto.util.ts.
+function encrypt(plaintext: string, encryptionKey: string): string {
+  const key = Buffer.from(encryptionKey, 'hex');
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv) as CipherGCM;
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `gcm:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -616,12 +631,15 @@ async function main() {
 
     // Bank details
     if (seed.bank) {
+      if (!ENCRYPTION_KEY) {
+        throw new Error('ENCRYPTION_KEY env var is required to seed campaign bank details');
+      }
       await prisma.campaignBankDetail.upsert({
         where: { campaignId: campaign.id },
         update: {},
         create: {
           campaignId: campaign.id,
-          accountNumber: seed.bank.accountNumber,
+          accountNumber: encrypt(seed.bank.accountNumber, ENCRYPTION_KEY),
           bankCode: seed.bank.bankCode,
           bankName: seed.bank.bankName,
           accountName: seed.bank.accountName,

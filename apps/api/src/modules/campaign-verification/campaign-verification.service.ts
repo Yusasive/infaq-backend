@@ -20,6 +20,10 @@ import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { AuditCategory } from '@prisma/client';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
+// Every donation account's Paystack customer is synthetic (not a real donor), so a single
+// platform contact number is used for all of them rather than sourcing one per campaign.
+const PLATFORM_PAYSTACK_CUSTOMER_PHONE = '+2348035462396';
+
 // ── Permitted state transitions ─────────────────────────────────────────────
 
 type TransitionKey = `${CampaignStatus}->${CampaignStatus}`;
@@ -383,6 +387,41 @@ export class CampaignVerificationService {
     return updated;
   }
 
+  // Only updates the DB field used on the NEXT provision/reprovision — does not rename an
+  // already-issued donation account. Paystack doesn't support renaming a live DVA's display
+  // name after the fact, so pair this with reprovisionPaymentAccounts to actually apply it.
+  async setDonationAccountDisplayName(
+    campaignId: string,
+    displayName: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { donationAccountDisplayName: displayName },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DONATION_ACCOUNT_DISPLAY_NAME_SET,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Set donation account display name for campaign "${campaign.title}" to "${displayName}"`,
+      metadata: { previousDisplayName: campaign.donationAccountDisplayName, displayName },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
   // Re-creates BOTH the Paystack subaccount and donation account for a LIVE campaign whose
   // existing codes were provisioned under API keys the platform no longer holds — e.g. after
   // switching Paystack accounts, the old subaccountCode/donationAccountId are orphaned and any
@@ -499,10 +538,19 @@ export class CampaignVerificationService {
       throw new BadRequestException('Campaign must have verified bank details before going LIVE');
     }
 
-    const accountNumber = decrypt(
-      bankDetails.accountNumber,
-      this.config.getOrThrow('ENCRYPTION_KEY'),
-    );
+    let accountNumber: string;
+    try {
+      accountNumber = decrypt(bankDetails.accountNumber, this.config.getOrThrow('ENCRYPTION_KEY'));
+    } catch (err) {
+      this.logger.error(
+        `Failed to decrypt bank details for campaign ${campaign.id} (bankDetail ${bankDetails.id}): ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw new BadRequestException(
+        'Stored bank details for this campaign could not be decrypted — they may be corrupted ' +
+          'or were never properly encrypted. Ask the campaign owner to re-submit their bank details.',
+      );
+    }
 
     const platformFeePercent = this.config.get<number>('PLATFORM_FEE_PERCENT', 0);
 
@@ -529,10 +577,26 @@ export class CampaignVerificationService {
     subaccountCode: string | undefined,
   ): Promise<DonationAccountResult> {
     const suffix = randomBytes(4).toString('hex');
+
+    // Paystack renders the DVA's bank-facing name as "<lastName> <firstName>", and
+    // /dedicated_account rejects a customer whose last_name is empty/whitespace/
+    // punctuation-only ("last_name is required ... must not be empty"), even though
+    // /customer itself accepts it. Splitting the display name on its first word and
+    // feeding that back as lastName + the remainder as firstName reconstructs the exact
+    // original name in that order, instead of prepending a fixed word (e.g. "Campaign")
+    // or a stray single letter on every account.
+    const displayName = (campaign.donationAccountDisplayName ?? campaign.title).slice(0, 50);
+    const [firstWord, ...restWords] = displayName.trim().split(/\s+/).filter(Boolean);
+    // Single-word (or unparseable) titles have no "rest" to use as firstName, which
+    // Paystack requires non-empty too. Fall back to the word's first letter there —
+    // a 1-char addition is the smallest deviation from the original name possible.
+    const lastName = firstWord || 'A';
+    const firstName = restWords.length > 0 ? restWords.join(' ') : lastName.charAt(0);
     const { customerCode } = await this.paystack.createCustomer({
       email: `donation+${campaign.id}-${suffix}@infaq.ng`,
-      firstName: campaign.title.slice(0, 50),
-      lastName: 'Campaign',
+      firstName,
+      lastName,
+      phone: PLATFORM_PAYSTACK_CUSTOMER_PHONE,
     });
 
     const { accountId, accountNumber, accountName, bankName } =
