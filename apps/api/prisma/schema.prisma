@@ -280,6 +280,11 @@ model Campaign {
   // Paystack's own numeric dedicated_account id — needed to deactivate it on rotation
   // (DELETE /dedicated_account/:id). Not the same as the account number.
   donationAccountId           String?
+  // Admin-settable short name used as the Paystack customer's first name when (re)provisioning
+  // the donation account — controls the human-readable part of the bank-displayed account name
+  // (Paystack renders it as "<businessName>/<this + \"Campaign\">"). Falls back to a truncated
+  // campaign title when unset. Only affects the NEXT provision/reprovision, not the current one.
+  donationAccountDisplayName  String?
 
   createdById String
   createdAt   DateTime  @default(now())

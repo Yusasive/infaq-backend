@@ -16,8 +16,52 @@ backfills) start failing, typically surfacing to donors/campaign owners as error
 
 > Cannot generate account: campaign must be LIVE with a payout subaccount first.
 
-These two endpoints recreate **both** the subaccount and the donation account together, under the
+These endpoints recreate **both** the subaccount and the donation account together, under the
 currently-configured API keys, for one campaign or in bulk.
+
+---
+
+## PATCH `/admin/campaigns/:id/payment-accounts/display-name`
+
+Controls the human-readable part of the donation account's bank-displayed name. Paystack renders
+a DVA's account name as `<your Paystack business name>/<customer name>` — the prefix (e.g.
+`INFAQNG/`) is fixed and not controllable, but the customer name defaults to the full campaign
+title, which is often far too long for a bank UI (e.g.
+`INFAQNG/CAMPAIGN GIVE AHMED A CHANCE TO BUILD A BETTER FUTURE`). This endpoint sets a short
+override instead.
+
+- Role: `SUPER_ADMIN` only
+- **Only affects the next provision/reprovision** — Paystack does not support renaming an
+  already-issued DVA's display name. To apply a new name to a campaign that's already `LIVE`,
+  set it here, then call `POST .../payment-accounts/reprovision` immediately after — that second
+  call is what actually creates the new Paystack customer using the new name.
+
+**Request Body**
+
+| Field         | Type     | Required | Description |
+| ------------- | -------- | -------- | ----------- |
+| `displayName` | `string` | **yes**  | 3–40 chars. |
+
+```json
+{ "displayName": "Ahmed Future Fund" }
+```
+
+**Response** `200`
+
+```json
+{
+  "success": true,
+  "data": { "id": "cuid_example", "donationAccountDisplayName": "Ahmed Future Fund" }
+}
+```
+
+**Errors**
+
+| Status | Cause                                       |
+| ------ | ------------------------------------------- |
+| `400`  | `displayName` missing or outside 3–40 chars |
+| `403`  | Actor is not `SUPER_ADMIN`                  |
+| `404`  | Campaign doesn't exist                      |
 
 ---
 
@@ -133,6 +177,10 @@ Note: this endpoint always returns `200` even if individual campaigns failed —
 
 ## Frontend integration notes
 
+- Setting a display name and reprovisioning are two separate calls by design — the UI should
+  guide the admin through both as one flow (set name → confirm → reprovision) rather than
+  exposing them as unrelated actions, since setting the name alone has no visible effect until
+  reprovision runs.
 - After a successful call (single or bulk), re-fetch the affected campaign(s) so the UI shows the
   current `subaccountCode`/`donationAccountNumber`/`donationAccountBank`/`donationAccountName` —
   don't cache the old values client-side.
