@@ -20,6 +20,10 @@ import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { AuditCategory } from '@prisma/client';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 
+// Every donation account's Paystack customer is synthetic (not a real donor), so a single
+// platform contact number is used for all of them rather than sourcing one per campaign.
+const PLATFORM_PAYSTACK_CUSTOMER_PHONE = '+2348035462396';
+
 // ── Permitted state transitions ─────────────────────────────────────────────
 
 type TransitionKey = `${CampaignStatus}->${CampaignStatus}`;
@@ -383,6 +387,41 @@ export class CampaignVerificationService {
     return updated;
   }
 
+  // Only updates the DB field used on the NEXT provision/reprovision — does not rename an
+  // already-issued donation account. Paystack doesn't support renaming a live DVA's display
+  // name after the fact, so pair this with reprovisionPaymentAccounts to actually apply it.
+  async setDonationAccountDisplayName(
+    campaignId: string,
+    displayName: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { donationAccountDisplayName: displayName },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DONATION_ACCOUNT_DISPLAY_NAME_SET,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Set donation account display name for campaign "${campaign.title}" to "${displayName}"`,
+      metadata: { previousDisplayName: campaign.donationAccountDisplayName, displayName },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
   // Re-creates BOTH the Paystack subaccount and donation account for a LIVE campaign whose
   // existing codes were provisioned under API keys the platform no longer holds — e.g. after
   // switching Paystack accounts, the old subaccountCode/donationAccountId are orphaned and any
@@ -538,18 +577,12 @@ export class CampaignVerificationService {
     subaccountCode: string | undefined,
   ): Promise<DonationAccountResult> {
     const suffix = randomBytes(4).toString('hex');
-    const owner = await this.prisma.user.findUnique({
-      where: { id: campaign.createdById },
-      select: { phone: true },
-    });
-    const phone =
-      owner?.phone ?? this.config.get<string>('PLATFORM_SUPPORT_PHONE', '+2340000000000');
 
     const { customerCode } = await this.paystack.createCustomer({
       email: `donation+${campaign.id}-${suffix}@infaq.ng`,
-      firstName: campaign.title.slice(0, 50),
+      firstName: (campaign.donationAccountDisplayName ?? campaign.title).slice(0, 50),
       lastName: 'Campaign',
-      phone,
+      phone: PLATFORM_PAYSTACK_CUSTOMER_PHONE,
     });
 
     const { accountId, accountNumber, accountName, bankName } =

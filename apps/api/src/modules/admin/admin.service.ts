@@ -188,6 +188,20 @@ export class AdminService {
     );
   }
 
+  async setDonationAccountDisplayName(
+    campaignId: string,
+    displayName: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    return this.verificationService.setDonationAccountDisplayName(
+      campaignId,
+      displayName,
+      actor,
+      clientInfo,
+    );
+  }
+
   async reprovisionPaymentAccounts(
     campaignId: string,
     reason: string,

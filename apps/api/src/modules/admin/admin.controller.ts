@@ -36,6 +36,7 @@ import {
   DeleteCampaignDto,
   BulkDeleteCampaignsDto,
   RegenerateDonationAccountDto,
+  SetDonationAccountDisplayNameDto,
   ReprovisionPaymentAccountsDto,
   BulkReprovisionPaymentAccountsDto,
   HistoricalImportDto,
@@ -519,6 +520,35 @@ export class AdminController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.adminService.regenerateDonationAccount(id, dto.reason, user, clientInfo);
+  }
+
+  @Patch('campaigns/:id/payment-accounts/display-name')
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary: "Set a campaign's donation account display name (SUPER_ADMIN only)",
+    description:
+      "Sets the short name used as the Paystack customer's first name the NEXT time this " +
+      "campaign's donation account is (re)provisioned — controls the human-readable part of " +
+      'the bank-displayed account name (Paystack renders it as "<businessName>/<this>"). ' +
+      'Does NOT rename an already-issued Dedicated Virtual Account — call the reprovision ' +
+      'endpoint afterward to actually apply it to a live account.',
+  })
+  @ApiBody({ type: SetDonationAccountDisplayNameDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', donationAccountDisplayName: 'Ahmed Future Fund' },
+      },
+    },
+  })
+  setDonationAccountDisplayName(
+    @Param('id') id: string,
+    @Body() dto: SetDonationAccountDisplayNameDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.adminService.setDonationAccountDisplayName(id, dto.displayName, user, clientInfo);
   }
 
   @Post('campaigns/:id/payment-accounts/reprovision')

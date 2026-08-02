@@ -2,6 +2,7 @@ import {
   IsString,
   IsOptional,
   MinLength,
+  MaxLength,
   IsInt,
   IsArray,
   ArrayNotEmpty,
@@ -128,6 +129,22 @@ export class HistoricalImportItemDto {
   })
   @IsString()
   campaignId: string;
+}
+
+export class SetDonationAccountDisplayNameDto {
+  @ApiProperty({
+    description:
+      "Short name used as the Paystack customer's first name on the next (re)provision — " +
+      'controls the human-readable part of the bank-displayed donation account name. ' +
+      'Does not rename an already-issued account; call reprovision afterward to apply it.',
+    example: 'Ahmed Future Fund',
+    minLength: 3,
+    maxLength: 40,
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(40)
+  displayName: string;
 }
 
 export class ReprovisionPaymentAccountsDto {
