@@ -169,7 +169,12 @@ export class CampaignsService {
 
   // ── Campaigner: Create draft ───────────────────────────────────────────────
 
-  async create(userId: string, dto: CreateCampaignDto, clientInfo?: ClientInfo): Promise<Campaign> {
+  async create(
+    userId: string,
+    dto: CreateCampaignDto,
+    clientInfo?: ClientInfo,
+    source: 'USER' | 'ADMIN' = 'USER',
+  ): Promise<Campaign> {
     const slug = generateSlug(dto.title);
     const story = sanitizeHtml(dto.story);
 
@@ -199,7 +204,7 @@ export class CampaignsService {
         endDate: dto.endDate ? new Date(dto.endDate) : undefined,
         coverImages: dto.coverImages,
         createdById: userId,
-        source: 'USER',
+        source,
       },
     });
 
