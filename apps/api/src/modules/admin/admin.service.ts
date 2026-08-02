@@ -160,7 +160,7 @@ export class AdminService {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, source: 'ADMIN', deletedAt: null },
     });
-    if (!campaign) throw new Error('Admin-created campaign not found');
+    if (!campaign) throw new NotFoundException('Admin-created campaign not found');
     return this.verificationService.approve(campaignId, adminId, 'Admin-direct publish');
   }
 
@@ -186,6 +186,82 @@ export class AdminService {
       actor,
       clientInfo,
     );
+  }
+
+  async reprovisionPaymentAccounts(
+    campaignId: string,
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    return this.verificationService.reprovisionPaymentAccounts(
+      campaignId,
+      actor,
+      reason,
+      clientInfo,
+    );
+  }
+
+  // ── Bulk payment account reprovisioning (SUPER_ADMIN only) ─────────────────
+  // Re-creates the Paystack subaccount + donation account for LIVE campaigns whose existing
+  // codes were provisioned under API keys that are no longer valid (e.g. after switching
+  // Paystack accounts). Runs per-campaign sequentially so one failure (e.g. a missing bank
+  // detail) doesn't block the rest of the batch — same pattern as bulkHardDeleteCampaigns.
+  async bulkReprovisionPaymentAccounts(
+    campaignIds: string[] | undefined,
+    reason: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    const targetIds = campaignIds?.length
+      ? Array.from(new Set(campaignIds))
+      : (
+          await this.prisma.campaign.findMany({
+            where: { status: 'LIVE', deletedAt: null, subaccountCode: { not: null } },
+            select: { id: true },
+          })
+        ).map((c) => c.id);
+
+    const results: { campaignId: string; reprovisioned: boolean; error?: string }[] = [];
+
+    for (const campaignId of targetIds) {
+      try {
+        await this.verificationService.reprovisionPaymentAccounts(
+          campaignId,
+          actor,
+          reason,
+          clientInfo,
+        );
+        results.push({ campaignId, reprovisioned: true });
+      } catch (err) {
+        results.push({
+          campaignId,
+          reprovisioned: false,
+          error: err instanceof Error ? err.message : 'Unknown error',
+        });
+      }
+    }
+
+    const reprovisionedCount = results.filter((r) => r.reprovisioned).length;
+    const failedCount = targetIds.length - reprovisionedCount;
+
+    this.logger.warn(
+      `Bulk payment account reprovision by ${actor.email}: ${reprovisionedCount}/${targetIds.length} succeeded. Reason: ${reason}`,
+    );
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_PAYMENT_ACCOUNTS_BULK_REPROVISIONED,
+      targetType: 'Campaign',
+      description: `Bulk-reprovisioned payment accounts for ${reprovisionedCount}/${targetIds.length} campaigns: ${reason}`,
+      metadata: { campaignIds: targetIds, reprovisionedCount, failedCount, reason },
+      ...clientInfo,
+    });
+
+    return { total: targetIds.length, reprovisionedCount, failedCount, results };
   }
 
   // ── Hard delete (SUPER_ADMIN only) ─────────────────────────────────────────

@@ -28,6 +28,7 @@ const PERMITTED_TRANSITIONS: Set<TransitionKey> = new Set([
   'DRAFT->PENDING_REVIEW',
   'PENDING_REVIEW->UNDER_REVIEW',
   'UNDER_REVIEW->LIVE',
+  'DRAFT->LIVE',
   'UNDER_REVIEW->REJECTED',
   'REJECTED->DRAFT',
   'LIVE->PAUSED',
@@ -374,6 +375,101 @@ export class CampaignVerificationService {
       metadata: {
         oldAccountNumber,
         newAccountNumber: donationAccount.accountNumber,
+        reason,
+      },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
+  // Re-creates BOTH the Paystack subaccount and donation account for a LIVE campaign whose
+  // existing codes were provisioned under API keys the platform no longer holds — e.g. after
+  // switching Paystack accounts, the old subaccountCode/donationAccountId are orphaned and any
+  // future call referencing them (settlement, DVA lookups) fails against the new keys. Unlike
+  // regenerateDonationAccount, this also replaces the subaccount, since that's the piece that
+  // silently went stale. Deactivating the old DVA is best-effort: it lives on the old Paystack
+  // account, so failure there is expected and does not block reprovisioning.
+  async reprovisionPaymentAccounts(
+    campaignId: string,
+    actor: JwtPayload,
+    reason?: string,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.prisma.campaign.findFirst({
+      where: { id: campaignId, deletedAt: null },
+    });
+    if (!campaign) throw new NotFoundException('Campaign not found');
+    if (campaign.status !== CampaignStatus.LIVE) {
+      throw new BadRequestException('Campaign must be LIVE to reprovision payment accounts');
+    }
+
+    const oldSubaccountCode = campaign.subaccountCode;
+    const oldDonationAccountId = campaign.donationAccountId;
+    const oldDonationAccountNumber = campaign.donationAccountNumber;
+
+    const subaccountCode = await this.provisionSubaccount(campaign);
+    const donationAccount = await this.provisionDonationAccount(campaign, subaccountCode);
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: {
+        subaccountCode,
+        donationAccountId: donationAccount.accountId,
+        donationAccountNumber: donationAccount.accountNumber,
+        donationAccountBank: donationAccount.bankName,
+        donationAccountName: donationAccount.accountName,
+        donationAccountCustomerCode: donationAccount.customerCode,
+      },
+    });
+
+    if (oldDonationAccountId) {
+      try {
+        await this.paystack.deactivateDedicatedAccount(oldDonationAccountId);
+      } catch (err) {
+        this.logger.warn(
+          `Failed to deactivate stale donation account ${oldDonationAccountId} for campaign ${campaignId} ` +
+            `(expected if it belongs to a retired Paystack account): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+
+    await this.notifications.createNotification({
+      userId: campaign.createdById,
+      type: NotificationType.SYSTEM,
+      title: 'Your campaign donation account was updated',
+      body: `An administrator reissued the bank transfer account for your campaign "${campaign.title}". ${
+        oldDonationAccountNumber
+          ? `The old account number (${oldDonationAccountNumber}) no longer accepts transfers — `
+          : ''
+      }update any printed materials with the new details.`,
+      metadata: {
+        campaignId,
+        oldAccountNumber: oldDonationAccountNumber,
+        newAccountNumber: donationAccount.accountNumber,
+      },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_PAYMENT_ACCOUNTS_REPROVISIONED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description:
+        `Reprovisioned payment accounts for campaign "${campaign.title}" ` +
+        `(subaccount ${oldSubaccountCode ?? 'none'} → ${subaccountCode})` +
+        (reason ? `: ${reason}` : ''),
+      metadata: {
+        oldSubaccountCode,
+        newSubaccountCode: subaccountCode,
+        oldDonationAccountId,
+        newDonationAccountId: donationAccount.accountId,
         reason,
       },
       ...clientInfo,
