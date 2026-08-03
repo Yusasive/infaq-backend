@@ -14,7 +14,7 @@ import { generateSlug } from '../../common/utils/slug.util';
 import { sanitizeHtml } from '../../common/utils/sanitize.util';
 import { encrypt } from '../../common/utils/crypto.util';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
-import { EmailJobType, UserRole } from '@infaq/types';
+import { EmailJobType, JwtPayload, UserRole } from '@infaq/types';
 import { KYC_GOAL_CAP_KOBO } from '../../common/constants/kyc.constants';
 import { formatKoboToNaira } from '../../common/utils/money.util';
 import { createHash } from 'crypto';
@@ -239,6 +239,65 @@ export class CampaignsService {
       throw new ForbiddenException('Campaign can only be edited in DRAFT or REJECTED status');
     }
 
+    const data = this.buildUpdateData(dto);
+    if (dto.goalAmountKobo !== undefined) {
+      await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
+      data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    }
+
+    const updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
+
+    if (dto.milestones !== undefined) {
+      await this.upsertMilestones(campaignId, dto.milestones);
+    }
+
+    return updated;
+  }
+
+  // ── Admin: Override any campaign field, regardless of owner or status ─────
+  // Unlike update() above, this is not scoped to the requesting admin's own campaigns and
+  // isn't restricted to DRAFT/REJECTED — an admin can correct a LIVE campaign's details
+  // without the campaigner having to resubmit for review. Also bypasses the KYC tier goal
+  // cap, since that cap exists to constrain campaigners, not admin corrections.
+  async adminUpdate(
+    campaignId: string,
+    dto: UpdateCampaignDto,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<Campaign> {
+    const campaign = await this.findById(campaignId);
+
+    const data = this.buildUpdateData(dto);
+    if (dto.goalAmountKobo !== undefined) {
+      data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    }
+
+    const updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
+
+    if (dto.milestones !== undefined) {
+      await this.upsertMilestones(campaignId, dto.milestones);
+    }
+
+    await this.redis.del(`campaign:${campaign.slug}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_ADMIN_UPDATED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Admin override update for campaign "${campaign.title}"`,
+      metadata: { fields: Object.keys(data) },
+      ...clientInfo,
+    });
+
+    return updated;
+  }
+
+  private buildUpdateData(dto: UpdateCampaignDto): Prisma.CampaignUpdateInput {
     const data: Prisma.CampaignUpdateInput = {};
 
     if (dto.title !== undefined) data.title = dto.title;
@@ -249,10 +308,6 @@ export class CampaignsService {
     if (dto.givingType !== undefined) data.givingType = dto.givingType;
     if (dto.isZakatEligible !== undefined) data.isZakatEligible = dto.isZakatEligible;
     if (dto.zakatJustification !== undefined) data.zakatJustification = dto.zakatJustification;
-    if (dto.goalAmountKobo !== undefined) {
-      await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
-      data.goalAmountKobo = BigInt(dto.goalAmountKobo);
-    }
     if (dto.currency !== undefined) data.currency = dto.currency;
     if (dto.recipientType !== undefined) data.recipientType = dto.recipientType;
     if (dto.location !== undefined) data.location = dto.location;
@@ -260,13 +315,7 @@ export class CampaignsService {
     if (dto.endDate !== undefined) data.endDate = new Date(dto.endDate);
     if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
 
-    const updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
-
-    if (dto.milestones !== undefined) {
-      await this.upsertMilestones(campaignId, dto.milestones);
-    }
-
-    return updated;
+    return data;
   }
 
   private async upsertMilestones(campaignId: string, milestones: MilestoneDto[]): Promise<void> {

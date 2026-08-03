@@ -270,8 +270,9 @@ export class AdminController {
     @Param('id') id: string,
     @Body() dto: UpdateCampaignDto,
     @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.campaignsService.update(id, user.sub, dto);
+    return this.campaignsService.adminUpdate(id, dto, user, clientInfo);
   }
 
   @Post('campaigns/:id/donations/adjustment')
