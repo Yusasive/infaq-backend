@@ -45,7 +45,7 @@ import { InviteAdminDto } from './dto/invite-admin.dto';
 import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UpdateCampaignerStatusDto } from './dto/update-campaigner-status.dto';
-import { UpdateCampaignDto } from '../campaigns/dto/update-campaign.dto';
+import { UpdateCampaignDto, AddDocumentDto } from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
@@ -270,8 +270,58 @@ export class AdminController {
     @Param('id') id: string,
     @Body() dto: UpdateCampaignDto,
     @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.campaignsService.update(id, user.sub, dto);
+    return this.campaignsService.adminUpdate(id, dto, user, clientInfo);
+  }
+
+  @Post('campaigns/:id/documents')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({
+    summary: 'Add a supporting document to any campaign (admin override, max 10)',
+    description:
+      "Unlike the campaigner's own upload endpoint, this works on any campaign regardless of " +
+      'owner or status — e.g. attaching evidence a campaigner emailed in directly.',
+  })
+  @ApiBody({ type: AddDocumentDto })
+  @ApiCreatedResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          id: 'cuid_example',
+          campaignId: 'cuid_campaign',
+          url: 'https://res.cloudinary.com/ddxssowqb/raw/upload/campaigns/documents/private/doc.pdf',
+          publicId: 'campaigns/documents/private/doc',
+          fileType: 'pdf',
+          label: 'Registration Certificate',
+        },
+      },
+    },
+  })
+  addCampaignDocument(
+    @Param('id') id: string,
+    @Body() dto: AddDocumentDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.campaignsService.adminAddDocument(id, dto, user, clientInfo);
+  }
+
+  @Delete('campaigns/:id/documents/:documentId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Remove a supporting document from any campaign (admin override)',
+    description: "E.g. removing a document that shouldn't be public, or replacing a bad upload.",
+  })
+  @ApiOkResponse({ schema: { example: { success: true, data: null } } })
+  removeCampaignDocument(
+    @Param('id') id: string,
+    @Param('documentId') documentId: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.campaignsService.adminRemoveDocument(id, documentId, user, clientInfo);
   }
 
   @Post('campaigns/:id/donations/adjustment')
