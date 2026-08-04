@@ -391,6 +391,77 @@ export class CampaignsService {
     });
   }
 
+  // ── Admin: Manage supporting documents on any campaign ────────────────────
+  // Unlike addDocument() above, not scoped to the requesting admin's own campaigns and works
+  // regardless of status — e.g. attaching evidence a campaigner emailed in directly, or
+  // removing a document that shouldn't be public.
+
+  async adminAddDocument(
+    campaignId: string,
+    dto: AddDocumentDto,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    const campaign = await this.findById(campaignId);
+
+    const count = await this.prisma.campaignDocument.count({ where: { campaignId } });
+    if (count >= 10) throw new BadRequestException('Maximum 10 documents per campaign');
+
+    const document = await this.prisma.campaignDocument.create({
+      data: {
+        campaignId,
+        url: dto.url,
+        publicId: dto.publicId,
+        fileType: dto.fileType,
+        label: dto.label,
+      },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DOCUMENT_ADDED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Added document "${dto.label ?? dto.fileType}" to campaign "${campaign.title}"`,
+      metadata: { documentId: document.id, fileType: dto.fileType, label: dto.label },
+      ...clientInfo,
+    });
+
+    return document;
+  }
+
+  async adminRemoveDocument(
+    campaignId: string,
+    documentId: string,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ): Promise<void> {
+    const campaign = await this.findById(campaignId);
+
+    const document = await this.prisma.campaignDocument.findFirst({
+      where: { id: documentId, campaignId },
+    });
+    if (!document) throw new NotFoundException('Document not found on this campaign');
+
+    await this.prisma.campaignDocument.delete({ where: { id: documentId } });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_DOCUMENT_REMOVED,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Removed document "${document.label ?? document.fileType}" from campaign "${campaign.title}"`,
+      metadata: { documentId, fileType: document.fileType, label: document.label },
+      ...clientInfo,
+    });
+  }
+
   // ── Campaigner: Submit for review ─────────────────────────────────────────
 
   async submit(campaignId: string, userId: string): Promise<Campaign> {
