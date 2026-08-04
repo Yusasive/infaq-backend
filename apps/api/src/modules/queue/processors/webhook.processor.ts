@@ -92,8 +92,16 @@ export class WebhookProcessor extends WorkerHost {
       data: { status: DonationStatus.SUCCESSFUL },
     });
 
-    // Invalidate campaign stats cache
-    await this.redis.delPattern(`campaign:stats:${donation.campaignId}`);
+    // Invalidate campaign stats cache — cached in campaigns.service.ts under the campaign's
+    // SLUG (that's the lookup key for GET /campaigns/:slug), not its ID, so the key has to be
+    // resolved here rather than reusing donation.campaignId directly.
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: donation.campaignId },
+      select: { slug: true },
+    });
+    if (campaign) {
+      await this.redis.del(`campaign:stats:${campaign.slug}`);
+    }
     await this.redis.del('platform:stats');
   }
 
@@ -143,7 +151,7 @@ export class WebhookProcessor extends WorkerHost {
       },
     });
 
-    await this.redis.delPattern(`campaign:stats:${campaign.id}`);
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.del('platform:stats');
 
     await this.notifications.createNotification({

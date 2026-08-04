@@ -439,7 +439,7 @@ export class AdminService {
 
     await this.prisma.donation.delete({ where: { id: donationId } });
 
-    await this.redis.delPattern(`campaign:stats:${donation.campaignId}`);
+    await this.invalidateCampaignStatsCache(donation.campaignId);
     await this.redis.del('platform:stats');
     await this.redis.del('admin:dashboard:stats');
 
@@ -591,6 +591,19 @@ export class AdminService {
     }
 
     return rejected;
+  }
+
+  // The campaign stats cache (campaigns.service.ts findBySlug) is keyed by SLUG, since that's
+  // the lookup param for GET /campaigns/:slug — callers here only ever have the campaign ID, so
+  // resolve the slug before invalidating instead of deleting a key that was never cached.
+  private async invalidateCampaignStatsCache(campaignId: string): Promise<void> {
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { slug: true },
+    });
+    if (campaign) {
+      await this.redis.del(`campaign:stats:${campaign.slug}`);
+    }
   }
 
   private async notifyDonorsOfUpdate(campaignId: string, updateTitle: string): Promise<void> {
@@ -1232,7 +1245,7 @@ export class AdminService {
               where: { gatewayReference: txn.reference },
               data: { status: DonationStatus.SUCCESSFUL },
             });
-            await this.redis.delPattern(`campaign:stats:${existing.campaignId}`);
+            await this.invalidateCampaignStatsCache(existing.campaignId);
             await this.redis.del('platform:stats');
           }
           stats.pendingFixed++;
@@ -1298,7 +1311,7 @@ export class AdminService {
               createdAt: new Date(txn.createdAt),
             },
           });
-          await this.redis.delPattern(`campaign:stats:${campaignId}`);
+          await this.invalidateCampaignStatsCache(campaignId);
           await this.redis.del('platform:stats');
         }
         stats.newCreated++;
@@ -1448,7 +1461,7 @@ export class AdminService {
       });
 
       for (const campaignId of affectedCampaignIds) {
-        await this.redis.delPattern(`campaign:stats:${campaignId}`);
+        await this.invalidateCampaignStatsCache(campaignId);
       }
       await this.redis.del('platform:stats');
       await this.redis.del('admin:dashboard:stats');

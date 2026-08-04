@@ -46,6 +46,7 @@ describe('WebhookProcessor', () => {
         campaignId: 'cmp_1',
         status: DonationStatus.PENDING,
       } as any);
+      prisma.campaign.findUnique.mockResolvedValue({ slug: 'help-kareemah' } as any);
 
       await processor.process(fakeJob('charge.success', { reference: 'INF-1' }));
 
@@ -53,7 +54,7 @@ describe('WebhookProcessor', () => {
         where: { gatewayReference: 'INF-1' },
         data: { status: DonationStatus.SUCCESSFUL },
       });
-      expect(redis.delPattern).toHaveBeenCalledWith('campaign:stats:cmp_1');
+      expect(redis.del).toHaveBeenCalledWith('campaign:stats:help-kareemah');
     });
 
     it('is idempotent: does nothing when the donation is already SUCCESSFUL', async () => {
@@ -88,6 +89,7 @@ describe('WebhookProcessor', () => {
   describe('charge.success — dedicated_nuban', () => {
     const campaign = {
       id: 'cmp_1',
+      slug: 'help-kareemah',
       title: 'Help Save the Life of Our Sister Kareemah',
       createdById: 'owner_1',
       donationAccountCustomerCode: 'CUS_1',
@@ -123,7 +125,7 @@ describe('WebhookProcessor', () => {
           }),
         }),
       );
-      expect(redis.delPattern).toHaveBeenCalledWith('campaign:stats:cmp_1');
+      expect(redis.del).toHaveBeenCalledWith('campaign:stats:help-kareemah');
       expect(notifications.createNotification).toHaveBeenCalledWith(
         expect.objectContaining({
           userId: 'owner_1',
