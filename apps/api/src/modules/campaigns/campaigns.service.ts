@@ -599,23 +599,33 @@ export class CampaignsService {
     const cached = await this.redis.getJson(cacheKey);
     if (cached) return cached;
 
-    const [totalRaised, activeCampaigns, donorCount] = await this.prisma.$transaction([
-      this.prisma.donation.aggregate({
-        where: { status: 'SUCCESSFUL' },
-        _sum: { amountKobo: true },
-      }),
-      this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
-      this.prisma.donation.groupBy({
-        by: ['donorEmail'],
-        where: { status: 'SUCCESSFUL' },
-        orderBy: { donorEmail: 'asc' },
-      }),
-    ]);
+    // donorCount can't be a plain groupBy(['donorEmail']) — DVA bank-transfer donations,
+    // recurring subscription charges, and admin manual adjustments never set donorEmail, and
+    // SQL GROUP BY folds every NULL into one row. That collapsed every donation lacking an
+    // email into a single phantom "donor", so the count barely moved as real (mostly
+    // DVA-sourced) donations came in. Known emails are still deduped normally; anonymous
+    // donations are counted individually since there's nothing to dedupe them by.
+    const [totalRaised, activeCampaigns, emailDonors, anonymousDonations] =
+      await this.prisma.$transaction([
+        this.prisma.donation.aggregate({
+          where: { status: 'SUCCESSFUL' },
+          _sum: { amountKobo: true },
+        }),
+        this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
+        this.prisma.donation.groupBy({
+          by: ['donorEmail'],
+          where: { status: 'SUCCESSFUL', donorEmail: { not: null } },
+          orderBy: { donorEmail: 'asc' },
+        }),
+        this.prisma.donation.count({
+          where: { status: 'SUCCESSFUL', donorEmail: null },
+        }),
+      ]);
 
     const stats = {
       totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       activeCampaigns,
-      donorCount: donorCount.length,
+      donorCount: emailDonors.length + anonymousDonations,
     };
 
     await this.redis.setJson(cacheKey, stats, 300);
