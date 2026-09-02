@@ -175,7 +175,6 @@ export class CampaignsService {
     clientInfo?: ClientInfo,
     source: 'USER' | 'ADMIN' = 'USER',
   ): Promise<Campaign> {
-    const slug = generateSlug(dto.title);
     const story = sanitizeHtml(dto.story);
 
     if (dto.isZakatEligible && !dto.zakatJustification) {
@@ -185,28 +184,27 @@ export class CampaignsService {
     // Enforce KYC tier goal cap
     await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
 
-    const campaign = await this.prisma.campaign.create({
-      data: {
-        slug,
-        title: dto.title,
-        tagline: dto.tagline,
-        story,
-        shaykhNote: dto.shaykhNote,
-        causeType: dto.causeType,
-        givingType: dto.givingType,
-        isZakatEligible: dto.isZakatEligible ?? false,
-        zakatJustification: dto.zakatJustification,
-        goalAmountKobo: BigInt(dto.goalAmountKobo),
-        currency: dto.currency ?? 'NGN',
-        recipientType: dto.recipientType,
-        location: dto.location,
-        urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
-        endDate: dto.endDate ? new Date(dto.endDate) : undefined,
-        coverImages: dto.coverImages,
-        createdById: userId,
-        source,
-      },
-    });
+    const data = {
+      title: dto.title,
+      tagline: dto.tagline,
+      story,
+      shaykhNote: dto.shaykhNote,
+      causeType: dto.causeType,
+      givingType: dto.givingType,
+      isZakatEligible: dto.isZakatEligible ?? false,
+      zakatJustification: dto.zakatJustification,
+      goalAmountKobo: BigInt(dto.goalAmountKobo),
+      currency: dto.currency ?? 'NGN',
+      recipientType: dto.recipientType,
+      location: dto.location,
+      urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
+      endDate: dto.endDate ? new Date(dto.endDate) : undefined,
+      coverImages: dto.coverImages,
+      createdById: userId,
+      source,
+    };
+
+    const campaign = await this.createWithUniqueSlug(data);
 
     // Mark user as campaigner if first campaign
     await this.prisma.user.update({
@@ -228,6 +226,24 @@ export class CampaignsService {
     });
 
     return campaign;
+  }
+
+  private async createWithUniqueSlug(
+    data: Omit<Prisma.CampaignUncheckedCreateInput, 'slug'>,
+    attempts = 5,
+  ): Promise<Campaign> {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        return await this.prisma.campaign.create({ data: { ...data, slug: generateSlug() } });
+      } catch (err) {
+        const isSlugCollision =
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002' &&
+          (err.meta?.target as string[] | undefined)?.includes('slug');
+        if (!isSlugCollision || attempt === attempts) throw err;
+      }
+    }
+    throw new Error('Failed to generate a unique campaign slug');
   }
 
   // ── Campaigner: Update draft/rejected campaign ────────────────────────────
