@@ -237,6 +237,10 @@ model User {
 model Campaign {
   id                 String         @id @default(cuid())
   slug               String         @unique
+  // Slug this campaign was created/backfilled with before being moved to a new one (e.g. the
+  // long title-based slug replaced by the short random-code format). GET /campaigns/:slug falls
+  // back to this so previously shared/bookmarked/indexed links keep resolving.
+  previousSlug       String?        @unique
   title              String
   tagline            String
   story              String

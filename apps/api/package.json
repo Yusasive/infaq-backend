@@ -19,6 +19,7 @@
     "prisma:deploy": "prisma migrate deploy --schema=./prisma/schema.prisma",
     "prisma:seed": "ts-node --project tsconfig.seed.json --transpile-only prisma/seed.ts",
     "prisma:reconcile": "ts-node --project tsconfig.seed.json --transpile-only prisma/reconcile-paystack.ts",
+    "prisma:backfill-short-slugs": "ts-node --project tsconfig.seed.json --transpile-only prisma/backfill-short-slugs.ts",
     "check:bank-detail-encryption": "ts-node --project tsconfig.seed.json --transpile-only prisma/check-bank-detail-encryption.ts",
     "repair:bank-detail-encryption": "ts-node --project tsconfig.seed.json --transpile-only prisma/repair-bank-detail-encryption.ts",
     "clean": "rm -rf dist"
