@@ -175,7 +175,6 @@ export class CampaignsService {
     clientInfo?: ClientInfo,
     source: 'USER' | 'ADMIN' = 'USER',
   ): Promise<Campaign> {
-    const slug = generateSlug(dto.title);
     const story = sanitizeHtml(dto.story);
 
     if (dto.isZakatEligible && !dto.zakatJustification) {
@@ -185,28 +184,27 @@ export class CampaignsService {
     // Enforce KYC tier goal cap
     await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
 
-    const campaign = await this.prisma.campaign.create({
-      data: {
-        slug,
-        title: dto.title,
-        tagline: dto.tagline,
-        story,
-        shaykhNote: dto.shaykhNote,
-        causeType: dto.causeType,
-        givingType: dto.givingType,
-        isZakatEligible: dto.isZakatEligible ?? false,
-        zakatJustification: dto.zakatJustification,
-        goalAmountKobo: BigInt(dto.goalAmountKobo),
-        currency: dto.currency ?? 'NGN',
-        recipientType: dto.recipientType,
-        location: dto.location,
-        urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
-        endDate: dto.endDate ? new Date(dto.endDate) : undefined,
-        coverImages: dto.coverImages,
-        createdById: userId,
-        source,
-      },
-    });
+    const data = {
+      title: dto.title,
+      tagline: dto.tagline,
+      story,
+      shaykhNote: dto.shaykhNote,
+      causeType: dto.causeType,
+      givingType: dto.givingType,
+      isZakatEligible: dto.isZakatEligible ?? false,
+      zakatJustification: dto.zakatJustification,
+      goalAmountKobo: BigInt(dto.goalAmountKobo),
+      currency: dto.currency ?? 'NGN',
+      recipientType: dto.recipientType,
+      location: dto.location,
+      urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
+      endDate: dto.endDate ? new Date(dto.endDate) : undefined,
+      coverImages: dto.coverImages,
+      createdById: userId,
+      source,
+    };
+
+    const campaign = await this.createWithUniqueSlug(data);
 
     // Mark user as campaigner if first campaign
     await this.prisma.user.update({
@@ -228,6 +226,24 @@ export class CampaignsService {
     });
 
     return campaign;
+  }
+
+  private async createWithUniqueSlug(
+    data: Omit<Prisma.CampaignUncheckedCreateInput, 'slug'>,
+    attempts = 5,
+  ): Promise<Campaign> {
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        return await this.prisma.campaign.create({ data: { ...data, slug: generateSlug() } });
+      } catch (err) {
+        const isSlugCollision =
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002' &&
+          (err.meta?.target as string[] | undefined)?.includes('slug');
+        if (!isSlugCollision || attempt === attempts) throw err;
+      }
+    }
+    throw new Error('Failed to generate a unique campaign slug');
   }
 
   // ── Campaigner: Update draft/rejected campaign ────────────────────────────
@@ -599,23 +615,35 @@ export class CampaignsService {
     const cached = await this.redis.getJson(cacheKey);
     if (cached) return cached;
 
-    const [totalRaised, activeCampaigns, donorCount] = await this.prisma.$transaction([
-      this.prisma.donation.aggregate({
-        where: { status: 'SUCCESSFUL' },
-        _sum: { amountKobo: true },
-      }),
-      this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
-      this.prisma.donation.groupBy({
-        by: ['donorEmail'],
-        where: { status: 'SUCCESSFUL' },
-        orderBy: { donorEmail: 'asc' },
-      }),
-    ]);
+    // donorCount can't be a plain groupBy(['donorEmail']) — DVA bank-transfer donations,
+    // recurring subscription charges, and admin manual adjustments never set donorEmail, and
+    // SQL GROUP BY folds every NULL into one row. That collapsed every donation lacking an
+    // email into a single phantom "donor", so the count barely moved as real (mostly
+    // DVA-sourced) donations came in. Known emails are still deduped normally; anonymous
+    // donations are counted individually since there's nothing to dedupe them by.
+    // Manual admin adjustments (PaymentGateway.MANUAL) count toward a campaign's own total but
+    // are excluded here — they aren't real money collected by the platform through Paystack.
+    const [totalRaised, activeCampaigns, emailDonors, anonymousDonations] =
+      await this.prisma.$transaction([
+        this.prisma.donation.aggregate({
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK' },
+          _sum: { amountKobo: true },
+        }),
+        this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
+        this.prisma.donation.groupBy({
+          by: ['donorEmail'],
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: { not: null } },
+          orderBy: { donorEmail: 'asc' },
+        }),
+        this.prisma.donation.count({
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: null },
+        }),
+      ]);
 
     const stats = {
       totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       activeCampaigns,
-      donorCount: donorCount.length,
+      donorCount: emailDonors.length + anonymousDonations,
     };
 
     await this.redis.setJson(cacheKey, stats, 300);

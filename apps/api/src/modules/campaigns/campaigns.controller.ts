@@ -61,7 +61,7 @@ export class CampaignsController {
             {
               id: 'cuid_example',
               title: '1000 Quran Donation Rally',
-              slug: '1000-quran-donation-rally',
+              slug: 'ab3it',
               tagline: 'Help distribute Qurans to underserved communities.',
               causeType: 'EDUCATION',
               givingType: 'SADAQAH',
@@ -117,7 +117,7 @@ export class CampaignsController {
         data: {
           id: 'cuid_example',
           title: '1000 Quran Donation Rally',
-          slug: '1000-quran-donation-rally',
+          slug: 'ab3it',
           tagline: 'Help distribute Qurans to underserved communities.',
           story: '<p>Campaign story HTML...</p>',
           causeType: 'EDUCATION',
@@ -196,7 +196,7 @@ export class CampaignsController {
     schema: {
       example: {
         success: true,
-        data: { id: 'cuid_example', slug: 'help-rebuild-masjid-al-noor', status: 'DRAFT' },
+        data: { id: 'cuid_example', slug: 'k9m2q', status: 'DRAFT' },
       },
     },
   })
@@ -216,7 +216,7 @@ export class CampaignsController {
     schema: {
       example: {
         success: true,
-        data: { id: 'cuid_example', slug: 'help-rebuild-masjid-al-noor', status: 'DRAFT' },
+        data: { id: 'cuid_example', slug: 'k9m2q', status: 'DRAFT' },
       },
     },
   })
@@ -346,7 +346,7 @@ export class CampaignsController {
             {
               id: 'cuid_example',
               title: 'Help Rebuild Masjid Al-Noor',
-              slug: 'help-rebuild-masjid-al-noor',
+              slug: 'k9m2q',
               status: 'LIVE',
               amountRaisedKobo: '0',
               goalAmountKobo: 5000000000,
@@ -376,7 +376,7 @@ export class CampaignsController {
         data: {
           id: 'cuid_example',
           title: 'Help Rebuild Masjid Al-Noor',
-          slug: 'help-rebuild-masjid-al-noor',
+          slug: 'k9m2q',
           status: 'UNDER_REVIEW',
           lastReviewLog: {
             action: 'STARTED',
