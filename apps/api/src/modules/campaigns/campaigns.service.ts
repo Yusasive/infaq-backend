@@ -110,7 +110,7 @@ export class CampaignsService {
     if (cached) return cached;
 
     const campaign = await this.prisma.campaign.findFirst({
-      where: { slug, deletedAt: null },
+      where: { OR: [{ slug }, { previousSlug: slug }], deletedAt: null },
       include: {
         createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
         milestones: { orderBy: { targetKobo: 'asc' } },

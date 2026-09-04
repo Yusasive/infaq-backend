@@ -444,13 +444,23 @@ export class AuthService {
     const userId = await this.redis.get(`verify:${token}`);
     if (!userId) throw new BadRequestException('Verification link is invalid or has expired');
 
-    await this.prisma.user.update({
+    const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      data: { emailVerified: new Date() },
+      select: { emailVerified: true },
     });
-    await this.redis.del(`verify:${token}`);
-    await this.redis.del(`verify-ref:${userId}`);
+    if (!user) throw new BadRequestException('Verification link is invalid or has expired');
 
+    if (!user.emailVerified) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { emailVerified: new Date() },
+      });
+    }
+
+    // Token is intentionally left to expire via its own TTL rather than deleted here, so a
+    // repeat GET on the same link (e.g. an email scanner/link-preview bot prefetching it before
+    // the user clicks) is idempotent instead of leaving the human with a "invalid or expired"
+    // error for an account that's actually already verified.
     return { message: 'Email verified successfully' };
   }
 
