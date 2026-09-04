@@ -621,20 +621,22 @@ export class CampaignsService {
     // email into a single phantom "donor", so the count barely moved as real (mostly
     // DVA-sourced) donations came in. Known emails are still deduped normally; anonymous
     // donations are counted individually since there's nothing to dedupe them by.
+    // Manual admin adjustments (PaymentGateway.MANUAL) count toward a campaign's own total but
+    // are excluded here — they aren't real money collected by the platform through Paystack.
     const [totalRaised, activeCampaigns, emailDonors, anonymousDonations] =
       await this.prisma.$transaction([
         this.prisma.donation.aggregate({
-          where: { status: 'SUCCESSFUL' },
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK' },
           _sum: { amountKobo: true },
         }),
         this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
         this.prisma.donation.groupBy({
           by: ['donorEmail'],
-          where: { status: 'SUCCESSFUL', donorEmail: { not: null } },
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: { not: null } },
           orderBy: { donorEmail: 'asc' },
         }),
         this.prisma.donation.count({
-          where: { status: 'SUCCESSFUL', donorEmail: null },
+          where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: null },
         }),
       ]);
 
