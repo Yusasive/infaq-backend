@@ -68,8 +68,10 @@ export class AdminService {
     ] = await this.prisma.$transaction([
       this.prisma.campaign.count({ where: { status: 'PENDING_REVIEW', deletedAt: null } }),
       this.prisma.campaign.count({ where: { status: 'LIVE', deletedAt: null } }),
+      // Excludes PaymentGateway.MANUAL admin adjustments — this platform-wide figure should
+      // reflect real money collected through Paystack, matching getPlatformStats().
       this.prisma.donation.aggregate({
-        where: { status: 'SUCCESSFUL' },
+        where: { status: 'SUCCESSFUL', paymentGateway: PaymentGateway.PAYSTACK },
         _sum: { amountKobo: true },
       }),
       this.prisma.withdrawal.aggregate({
@@ -1109,6 +1111,7 @@ export class AdminService {
     await this.redis.del(`campaign:${campaign.slug}`);
     await this.redis.del(`campaign:donations:${campaign.id}:*`);
     await this.redis.del('platform:stats');
+    await this.redis.del('admin:dashboard:stats');
 
     this.logger.log(
       `Raised adjustment of ${amountNaira >= 0 ? '+' : ''}₦${amountNaira.toLocaleString()} on campaign ${campaign.slug} by admin ${actorId}`,

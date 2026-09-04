@@ -6,7 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { WithdrawalStatus, CampaignStatus, NotificationType } from '@prisma/client';
+import { WithdrawalStatus, CampaignStatus, NotificationType, PaymentGateway } from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -468,8 +468,10 @@ export class WithdrawalsService {
 
   private async getAvailableBalance(campaignId: string): Promise<bigint> {
     const [raised, disbursed] = await this.prisma.$transaction([
+      // Manual admin adjustments (PaymentGateway.MANUAL) are excluded — they don't represent
+      // real money in Infaq's Paystack account, so they can't be withdrawn.
       this.prisma.donation.aggregate({
-        where: { campaignId, status: 'SUCCESSFUL' },
+        where: { campaignId, status: 'SUCCESSFUL', paymentGateway: PaymentGateway.PAYSTACK },
         _sum: { netAmountKobo: true },
       }),
       this.prisma.withdrawal.aggregate({

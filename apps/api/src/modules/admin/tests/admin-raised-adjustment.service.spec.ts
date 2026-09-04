@@ -237,6 +237,19 @@ describe('AdminService.adjustRaisedAmount', () => {
       expect(redis.del).toHaveBeenCalledWith('platform:stats');
     });
 
+    it('invalidates the admin dashboard stats cache after adjustment', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(liveCampaign);
+
+      await service.adjustRaisedAmount(
+        CAMPAIGN_ID,
+        1_000,
+        'Checking admin dashboard stats cache',
+        ACTOR_ID,
+      );
+
+      expect(redis.del).toHaveBeenCalledWith('admin:dashboard:stats');
+    });
+
     it('invalidates donation list cache for the campaign', async () => {
       prisma.campaign.findUnique.mockResolvedValue(liveCampaign);
 
