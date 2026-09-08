@@ -212,6 +212,14 @@ export class CampaignsService {
       data: { isCampaigner: true },
     });
 
+    // Save the campaigner's phone to their profile, but don't overwrite one they already have
+    if (dto.phone) {
+      await this.prisma.user.updateMany({
+        where: { id: userId, phone: null },
+        data: { phone: dto.phone },
+      });
+    }
+
     // IP/UA trail for abuse investigation — a burst of campaigns from the same IP is
     // visible via GET /admin/audit-logs?category=CAMPAIGN&action=CAMPAIGN_CREATED.
     await this.auditLogs.log({

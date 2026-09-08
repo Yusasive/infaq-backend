@@ -11,6 +11,7 @@ import {
   IsArray,
   ArrayMinSize,
   ArrayMaxSize,
+  IsPhoneNumber,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
@@ -28,6 +29,14 @@ export class CreateCampaignDto {
   @MinLength(10)
   @MaxLength(300)
   tagline: string;
+
+  @ApiPropertyOptional({
+    example: '+2348012345678',
+    description: "Campaigner's phone number. Saved to their profile if not already set.",
+  })
+  @IsOptional()
+  @IsPhoneNumber()
+  phone?: string;
 
   @ApiProperty({
     description: 'Rich text HTML (min 100 chars)',

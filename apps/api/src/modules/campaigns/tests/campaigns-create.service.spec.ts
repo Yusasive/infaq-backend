@@ -79,3 +79,45 @@ describe('CampaignsService.create — abuse-investigation audit trail', () => {
     expect(auditLogs.log).toHaveBeenCalled();
   });
 });
+
+describe('CampaignsService.create — optional campaigner phone', () => {
+  let service: CampaignsService;
+  let prisma: DeepMockProxy<PrismaService>;
+
+  beforeEach(() => {
+    prisma = mockDeep<PrismaService>();
+
+    prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'UNVERIFIED' } as any);
+    prisma.campaign.create.mockResolvedValue({
+      id: 'cmp_new',
+      slug: 'help-rebuild-masjid-al-noor',
+      title: dto.title,
+    } as any);
+    prisma.user.update.mockResolvedValue({} as any);
+    prisma.user.updateMany.mockResolvedValue({ count: 1 } as any);
+
+    service = new CampaignsService(
+      prisma as any,
+      mockDeep<RedisService>(),
+      mockDeep<NotificationsService>(),
+      mockDeep<ConfigService>(),
+      mockDeep<PaystackService>(),
+      mockDeep<AuditLogsService>(),
+    );
+  });
+
+  it('does not touch the phone field when none is provided', async () => {
+    await service.create(USER_ID, dto);
+
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('saves the phone only if the user does not already have one on file', async () => {
+    await service.create(USER_ID, { ...dto, phone: '+2348012345678' });
+
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: USER_ID, phone: null },
+      data: { phone: '+2348012345678' },
+    });
+  });
+});
