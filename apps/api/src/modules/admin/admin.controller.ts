@@ -45,7 +45,11 @@ import { InviteAdminDto } from './dto/invite-admin.dto';
 import { QueryUsersDto } from './dto/query-users.dto';
 import { UpdateUserRoleDto } from './dto/update-user-role.dto';
 import { UpdateCampaignerStatusDto } from './dto/update-campaigner-status.dto';
-import { UpdateCampaignDto, AddDocumentDto } from '../campaigns/dto/update-campaign.dto';
+import {
+  UpdateCampaignDto,
+  AddBankDetailDto,
+  AddDocumentDto,
+} from '../campaigns/dto/update-campaign.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
@@ -273,6 +277,35 @@ export class AdminController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.campaignsService.adminUpdate(id, dto, user, clientInfo);
+  }
+
+  @Post('campaigns/:id/bank-details')
+  @ApiOperation({
+    summary: 'Add/update bank details for any campaign (admin override)',
+    description:
+      "Unlike the campaigner's own bank-details endpoint, this works on any campaign regardless of owner.",
+  })
+  @ApiBody({ type: AddBankDetailDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          campaignId: 'cuid_example',
+          bankName: 'First Bank of Nigeria',
+          accountName: 'INFAQ CHARITY FOUNDATION',
+          accountNumber: '[encrypted]',
+        },
+      },
+    },
+  })
+  upsertCampaignBankDetails(
+    @Param('id') id: string,
+    @Body() dto: AddBankDetailDto,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.campaignsService.adminUpsertBankDetails(id, dto, user, clientInfo);
   }
 
   @Post('campaigns/:id/documents')

@@ -19,7 +19,43 @@ dotenv.config({ path: '.env.local' });
 dotenv.config({ path: '.env' });
 
 import { PrismaClient } from '@prisma/client';
-import { generateSlug } from '../src/common/utils/slug.util';
+import { init } from '@paralleldrive/cuid2';
+
+// Self-contained copy of src/common/utils/slug.util.ts's generateSlug() — this script is
+// compiled standalone (see tsconfig.seed.json + Dockerfile) so it can run as a one-off ECS
+// task without the rest of the app, and can't import across the prisma/ compile root into src/.
+// Keep in sync with slug.util.ts's RESERVED_SLUGS if that list changes.
+const createShortId = init({ length: 5 });
+const RESERVED_SLUGS = new Set([
+  'about',
+  'admin',
+  'api',
+  'campaigner',
+  'campaigns',
+  'contact',
+  'cookies',
+  'dashboard',
+  'donate',
+  'donations',
+  'donor',
+  'faqs',
+  'forgot-password',
+  'how-it-works',
+  'login',
+  'privacy',
+  'register',
+  'reset-password',
+  'start-fundraiser',
+  'terms',
+  'verify-email',
+]);
+function generateSlug(): string {
+  let candidate = createShortId();
+  while (RESERVED_SLUGS.has(candidate)) {
+    candidate = createShortId();
+  }
+  return candidate;
+}
 
 const prisma = new PrismaClient();
 

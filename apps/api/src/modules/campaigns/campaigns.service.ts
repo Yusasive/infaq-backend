@@ -212,6 +212,14 @@ export class CampaignsService {
       data: { isCampaigner: true },
     });
 
+    // Save the campaigner's phone to their profile, but don't overwrite one they already have
+    if (dto.phone) {
+      await this.prisma.user.updateMany({
+        where: { id: userId, phone: null },
+        data: { phone: dto.phone },
+      });
+    }
+
     // IP/UA trail for abuse investigation — a burst of campaigns from the same IP is
     // visible via GET /admin/audit-logs?category=CAMPAIGN&action=CAMPAIGN_CREATED.
     await this.auditLogs.log({
@@ -411,6 +419,57 @@ export class CampaignsService {
   // Unlike addDocument() above, not scoped to the requesting admin's own campaigns and works
   // regardless of status — e.g. attaching evidence a campaigner emailed in directly, or
   // removing a document that shouldn't be public.
+
+  async adminUpsertBankDetails(
+    campaignId: string,
+    dto: AddBankDetailDto,
+    actor: JwtPayload,
+    clientInfo?: ClientInfo,
+  ) {
+    const campaign = await this.findById(campaignId);
+
+    const { accountName } = await this.paystack.resolveAccountNumber(
+      dto.accountNumber,
+      dto.bankCode,
+    );
+
+    const encryptedAccountNumber = encrypt(
+      dto.accountNumber,
+      this.config.getOrThrow('ENCRYPTION_KEY'),
+    );
+
+    const bankDetail = await this.prisma.campaignBankDetail.upsert({
+      where: { campaignId },
+      create: {
+        campaignId,
+        accountNumber: encryptedAccountNumber,
+        bankCode: dto.bankCode,
+        bankName: dto.bankName,
+        accountName,
+      },
+      update: {
+        accountNumber: encryptedAccountNumber,
+        bankCode: dto.bankCode,
+        bankName: dto.bankName,
+        accountName,
+      },
+    });
+
+    await this.auditLogs.log({
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_BANK_DETAILS_SET,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Set bank details for campaign "${campaign.title}"`,
+      metadata: { bankName: dto.bankName },
+      ...clientInfo,
+    });
+
+    return bankDetail;
+  }
 
   async adminAddDocument(
     campaignId: string,
