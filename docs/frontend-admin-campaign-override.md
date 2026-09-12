@@ -1,6 +1,6 @@
 # Admin Campaign Override — Frontend Guide
 
-Covers the "edit any campaign" admin tools: field overrides and supporting-document management.
+Covers the "edit any campaign" admin tools: field overrides, bank details, and supporting-document management.
 All endpoints are under `/api/v1/admin`, require an admin bearer token, and return the standard
 `{ success, data }` envelope. Works for both `ADMIN` and `SUPER_ADMIN` roles, on a campaign
 **regardless of who created it or what status it's in** (DRAFT, PENDING_REVIEW, LIVE, etc.) — that's
@@ -46,7 +46,38 @@ Notes:
 - Does **not** touch `status`, bank details, documents, or Paystack account fields — those have their own endpoints (see below and the [Paystack rotation guide](./frontend-paystack-account-rotation.md)).
 - `404 Campaign not found` only if the ID genuinely doesn't exist (no ownership restriction).
 
-## 2. Add a supporting document (evidence)
+## 2. Add/update bank details
+
+`POST /admin/campaigns/:id/bank-details`
+
+```json
+{
+  "bankCode": "058",
+  "bankName": "GTBank",
+  "accountNumber": "0123456789"
+}
+```
+
+The account number is resolved against Paystack (must be a valid, existing account) before saving —
+same validation as the campaigner's own bank-details endpoint.
+
+```json
+{
+  "success": true,
+  "data": {
+    "campaignId": "cuid",
+    "bankName": "GTBank",
+    "accountName": "INFAQ CHARITY FOUNDATION",
+    "accountNumber": "[encrypted]"
+  }
+}
+```
+
+- Upsert — calling it again for the same campaign replaces the existing bank details.
+- Works regardless of campaign owner/status, same as the other endpoints on this page.
+- Writes a `CAMPAIGN_BANK_DETAILS_SET` audit log entry.
+
+## 3. Add a supporting document (evidence)
 
 `POST /admin/campaigns/:id/documents`
 
@@ -77,7 +108,7 @@ Notes:
 - **400** `Maximum 10 documents per campaign` once the cap is hit — remove one first.
 - Upload the file to Cloudinary from the frontend first (existing upload flow), then call this with the resulting `url`/`publicId`.
 
-## 3. Remove a supporting document
+## 4. Remove a supporting document
 
 `DELETE /admin/campaigns/:id/documents/:documentId`
 
@@ -90,6 +121,6 @@ Notes:
 
 ## UX notes
 
-- Every action here writes an audit log entry (`CAMPAIGN_ADMIN_UPDATED`, `CAMPAIGN_DOCUMENT_ADDED`, `CAMPAIGN_DOCUMENT_REMOVED`) visible in the admin audit trail — no need to build separate confirmation messaging for "this was logged."
+- Every action here writes an audit log entry (`CAMPAIGN_ADMIN_UPDATED`, `CAMPAIGN_BANK_DETAILS_SET`, `CAMPAIGN_DOCUMENT_ADDED`, `CAMPAIGN_DOCUMENT_REMOVED`) visible in the admin audit trail — no need to build separate confirmation messaging for "this was logged."
 - Since this bypasses the campaigner's own DRAFT/REJECTED-only restriction, editing a `LIVE` campaign's story/goal/etc. takes effect immediately with no re-review step — consider a stronger confirmation dialog for LIVE campaigns than for DRAFT ones.
 - These endpoints don't send any notification to the campaign owner (unlike the payment-account rotation endpoints) — if the frontend wants the owner informed of a content edit, that has to be a separate deliberate action for now.
