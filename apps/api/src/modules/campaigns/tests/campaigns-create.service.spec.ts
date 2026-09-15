@@ -32,7 +32,7 @@ describe('CampaignsService.create — abuse-investigation audit trail', () => {
     prisma = mockDeep<PrismaService>();
     auditLogs = mockDeep<AuditLogsService>();
 
-    prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'UNVERIFIED' } as any);
+    prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'BASIC' } as any);
     prisma.campaign.create.mockResolvedValue({
       id: 'cmp_new',
       slug: 'help-rebuild-masjid-al-noor',
@@ -87,7 +87,7 @@ describe('CampaignsService.create — optional campaigner phone', () => {
   beforeEach(() => {
     prisma = mockDeep<PrismaService>();
 
-    prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'UNVERIFIED' } as any);
+    prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'BASIC' } as any);
     prisma.campaign.create.mockResolvedValue({
       id: 'cmp_new',
       slug: 'help-rebuild-masjid-al-noor',

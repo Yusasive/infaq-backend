@@ -3,7 +3,7 @@
 
 /** Maximum campaign goalAmountKobo per tier. null = no cap. */
 export const KYC_GOAL_CAP_KOBO: Record<string, bigint | null> = {
-  UNVERIFIED: 50_000_000n, // ₦500,000
+  UNVERIFIED: 0n, // must complete KYC before creating a campaign
   BASIC: 500_000_000n, // ₦5,000,000
   VERIFIED: null, // unlimited
 };
