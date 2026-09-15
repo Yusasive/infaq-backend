@@ -181,8 +181,12 @@ export class CampaignsService {
       throw new BadRequestException('zakatJustification is required when isZakatEligible is true');
     }
 
-    // Enforce KYC tier goal cap
-    await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
+    // Enforce KYC tier goal cap — admins creating campaigns via the admin-override
+    // endpoint aren't campaigners and don't hold a campaignerTier from KYC, so the
+    // cap only applies to self-service campaigner submissions.
+    if (source === 'USER') {
+      await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
+    }
 
     const data = {
       title: dto.title,
