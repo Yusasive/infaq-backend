@@ -692,7 +692,14 @@ export class CampaignsService {
           where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK' },
           _sum: { amountKobo: true },
         }),
-        this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
+        this.prisma.campaign.count({
+          where: {
+            status: {
+              in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED],
+            },
+            deletedAt: null,
+          },
+        }),
         this.prisma.donation.groupBy({
           by: ['donorEmail'],
           where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: { not: null } },
