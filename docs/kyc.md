@@ -8,11 +8,11 @@ Campaigners are placed into tiers that control campaign goal caps and monthly wi
 
 ## Tiers
 
-| Tier         | Campaign Goal Cap | Monthly Withdrawal Cap | How to reach it                                          |
-| ------------ | ----------------- | ---------------------- | -------------------------------------------------------- |
-| `UNVERIFIED` | ₦500,000          | ₦0                     | Default on registration — no application needed          |
-| `BASIC`      | ₦5,000,000        | ₦2,000,000             | Submit `targetTier: "BASIC"` KYC and get approved        |
-| `VERIFIED`   | Unlimited         | ₦10,000,000            | Hold `BASIC` first, then submit `targetTier: "VERIFIED"` |
+| Tier         | Campaign Goal Cap            | Monthly Withdrawal Cap | How to reach it                                          |
+| ------------ | ---------------------------- | ---------------------- | -------------------------------------------------------- |
+| `UNVERIFIED` | ₦0 (cannot create campaigns) | ₦0                     | Default on registration — no application needed          |
+| `BASIC`      | ₦5,000,000                   | ₦2,000,000             | Submit `targetTier: "BASIC"` KYC and get approved        |
+| `VERIFIED`   | Unlimited                    | ₦10,000,000            | Hold `BASIC` first, then submit `targetTier: "VERIFIED"` |
 
 Tier upgrades must be sequential: `UNVERIFIED → BASIC → VERIFIED`.
 

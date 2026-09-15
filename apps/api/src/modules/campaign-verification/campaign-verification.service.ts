@@ -682,6 +682,7 @@ export class CampaignVerificationService {
       this.redis.delPattern('campaign:list:*'),
       this.redis.del('causes:stats'),
       this.redis.del('admin:dashboard:stats'),
+      this.redis.del('platform:stats'),
     ]);
   }
 
