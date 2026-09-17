@@ -115,13 +115,38 @@ export class CampaignVerificationService {
     // Provision a persistent Paystack Dedicated Virtual Account the first time a campaign
     // goes LIVE, same rationale as the subaccount above — external API call outside the
     // Prisma transaction, guarded by !campaign.donationAccountNumber so it retries cleanly
-    // on the next approval attempt if the DB transaction below fails.
+    // on the next approval attempt if the DB transaction below fails. A campaign resuming
+    // from PAUSED also needs a fresh account, since its old one was deactivated below.
     let donationAccount: DonationAccountResult | undefined;
-    if (targetStatus === CampaignStatus.LIVE && !campaign.donationAccountNumber) {
+    if (
+      targetStatus === CampaignStatus.LIVE &&
+      (!campaign.donationAccountNumber || campaign.status === CampaignStatus.PAUSED)
+    ) {
       donationAccount = await this.provisionDonationAccount(
         campaign,
         subaccountCode ?? campaign.subaccountCode ?? undefined,
       );
+    }
+
+    // Deactivate the Paystack Dedicated Virtual Account whenever a campaign stops
+    // accepting donations (paused, completed, or archived) — the NUBAN is a real bank
+    // account that keeps forwarding transfers regardless of what the app displays, so it
+    // must be unassigned on Paystack's side too. Existing donationAccount* fields are left
+    // in the DB so any donation already in flight can still be reconciled; a fresh account
+    // is provisioned automatically above if the campaign is later resumed from PAUSED.
+    if (
+      (targetStatus === CampaignStatus.PAUSED ||
+        targetStatus === CampaignStatus.COMPLETED ||
+        targetStatus === CampaignStatus.ARCHIVED) &&
+      campaign.donationAccountId
+    ) {
+      try {
+        await this.paystack.deactivateDedicatedAccount(campaign.donationAccountId);
+      } catch (err) {
+        this.logger.error(
+          `Failed to deactivate donation account for campaign ${campaignId}: ${(err as Error).message}`,
+        );
+      }
     }
 
     const reviewAction = this.resolveReviewAction(campaign.status, targetStatus);
