@@ -58,7 +58,7 @@ export class CampaignsService {
     if (cached) return cached;
 
     const where: Prisma.CampaignWhereInput = {
-      status: CampaignStatus.LIVE,
+      status: { in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED] },
       deletedAt: null,
       ...(causeType && { causeType }),
       ...(givingType && { givingType }),
