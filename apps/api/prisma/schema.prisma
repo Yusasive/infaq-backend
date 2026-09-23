@@ -49,6 +49,13 @@ enum RecipientType {
   INDIVIDUAL
 }
 
+enum OrganizationType {
+  NGO
+  MOSQUE_ISLAMIC_CENTER
+  COMPANY
+  OTHER
+}
+
 enum UrgencyLevel {
   NORMAL
   HIGH
@@ -299,6 +306,7 @@ model Campaign {
   milestones              CampaignMilestone[]
   updates                 CampaignUpdate[]
   bankDetails             CampaignBankDetail?
+  organizationDetail      CampaignOrganizationDetail?
   documents               CampaignDocument[]
   withdrawals             Withdrawal[]
   reviewLogs              CampaignReviewLog[]
@@ -431,6 +439,21 @@ model CampaignBankDetail {
   accountName   String
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
+
+  campaign Campaign @relation(fields: [campaignId], references: [id])
+}
+
+model CampaignOrganizationDetail {
+  id                      String           @id @default(cuid())
+  campaignId              String           @unique
+  organizationName        String
+  organizationType        OrganizationType
+  registrationNumber      String
+  registrationDocumentUrl String
+  contactPersonName       String
+  contactPersonPhone      String
+  createdAt               DateTime         @default(now())
+  updatedAt               DateTime         @updatedAt
 
   campaign Campaign @relation(fields: [campaignId], references: [id])
 }

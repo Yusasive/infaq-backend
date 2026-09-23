@@ -46,7 +46,7 @@ export class CampaignsController {
 
   @Public()
   @Get('campaigns')
-  @ApiOperation({ summary: 'List live campaigns (paginated, cached 30s)' })
+  @ApiOperation({ summary: 'List live, paused, and completed campaigns (paginated, cached 30s)' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 12 })
   @ApiQuery({ name: 'sort', required: false, enum: CampaignSortBy, example: CampaignSortBy.RECENT })
@@ -161,7 +161,7 @@ export class CampaignsController {
     schema: {
       example: {
         success: true,
-        data: { totalCampaigns: 10, totalDonors: 250, totalRaisedKobo: 1500000000 },
+        data: { activeCampaigns: 10, donorCount: 250, totalRaisedKobo: 1500000000 },
       },
     },
   })
