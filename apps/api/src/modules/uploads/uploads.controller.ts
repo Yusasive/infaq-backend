@@ -18,9 +18,9 @@ import { isAdminRole } from '../../common/utils/role.util';
 import { JwtPayload } from '@infaq/types';
 
 class SignedUrlRequestDto {
-  @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc'] })
-  @IsIn(['cover', 'update', 'document', 'kyc'])
-  type: 'cover' | 'update' | 'document' | 'kyc';
+  @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc', 'org-document'] })
+  @IsIn(['cover', 'update', 'document', 'kyc', 'org-document'])
+  type: 'cover' | 'update' | 'document' | 'kyc' | 'org-document';
 
   @ApiProperty({ required: false })
   @IsOptional()
@@ -64,12 +64,15 @@ export class UploadsController {
       update: 'campaigns/updates',
       document: 'campaigns/documents/private',
       kyc: 'kyc/documents/private',
+      'org-document': 'organizations/documents/private',
     };
 
     return this.cloudinary.generateSignedUploadUrl(
       folderMap[dto.type],
       undefined,
-      dto.type === 'kyc' || dto.type === 'document' ? 'raw' : 'image',
+      dto.type === 'kyc' || dto.type === 'document' || dto.type === 'org-document'
+        ? 'raw'
+        : 'image',
     );
   }
 
@@ -85,6 +88,12 @@ export class UploadsController {
     if (dto.type === 'kyc') {
       if (!isAdmin && !user.isCampaigner) {
         throw new ForbiddenException('Insufficient permissions to upload KYC documents');
+      }
+    } else if (dto.type === 'org-document') {
+      // Organization registration doc is uploaded before the campaign exists (at
+      // creation time), so — like 'kyc' — no campaignId/ownership check applies yet.
+      if (!isAdmin && !user.isCampaigner) {
+        throw new ForbiddenException('Insufficient permissions to upload organization documents');
       }
     } else if (dto.type === 'document' && !isAdmin && !user.isCampaigner) {
       // Campaign documents are restricted to campaigners and admins
