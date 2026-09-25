@@ -222,6 +222,7 @@ export class CampaignVerificationService {
         include: {
           createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
           documents: { select: { id: true, url: true, fileType: true, label: true } },
+          organizationDetail: true,
         },
       }),
       this.prisma.campaign.count({ where }),
