@@ -1004,6 +1004,7 @@ export class AdminService {
         createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
         documents: true,
         bankDetails: true,
+        organizationDetail: true,
         _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
       },
     });
@@ -1041,6 +1042,7 @@ export class AdminService {
         take,
         include: {
           createdBy: { select: { id: true, email: true, firstName: true } },
+          organizationDetail: true,
           _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
         },
       }),

@@ -178,7 +178,7 @@ export class CampaignsService {
     dto: CreateCampaignDto,
     clientInfo?: ClientInfo,
     source: 'USER' | 'ADMIN' = 'USER',
-  ): Promise<Campaign> {
+  ) {
     const story = sanitizeHtml(dto.story);
 
     if (dto.isZakatEligible && !dto.zakatJustification) {
@@ -214,8 +214,9 @@ export class CampaignsService {
 
     const campaign = await this.createWithUniqueSlug(data);
 
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
     if (dto.recipientType === 'ORGANISATION' && dto.organization) {
-      await this.prisma.campaignOrganizationDetail.create({
+      organizationDetail = await this.prisma.campaignOrganizationDetail.create({
         data: {
           campaignId: campaign.id,
           organizationName: dto.organization.organizationName,
@@ -255,7 +256,7 @@ export class CampaignsService {
       ...clientInfo,
     });
 
-    return campaign;
+    return { ...campaign, organizationDetail };
   }
 
   private async createWithUniqueSlug(
@@ -278,7 +279,7 @@ export class CampaignsService {
 
   // ── Campaigner: Update draft/rejected campaign ────────────────────────────
 
-  async update(campaignId: string, userId: string, dto: UpdateCampaignDto): Promise<Campaign> {
+  async update(campaignId: string, userId: string, dto: UpdateCampaignDto) {
     const campaign = await this.findOwned(campaignId, userId);
 
     if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
@@ -297,19 +298,24 @@ export class CampaignsService {
       await this.upsertMilestones(campaignId, dto.milestones);
     }
 
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
     const effectiveRecipientType = dto.recipientType ?? campaign.recipientType;
     if (effectiveRecipientType === 'ORGANISATION' && dto.organization) {
-      await this.upsertOrganizationDetail(campaignId, dto.organization);
+      organizationDetail = await this.upsertOrganizationDetail(campaignId, dto.organization);
+    } else {
+      organizationDetail = await this.prisma.campaignOrganizationDetail.findUnique({
+        where: { campaignId },
+      });
     }
 
-    return updated;
+    return { ...updated, organizationDetail };
   }
 
   private async upsertOrganizationDetail(
     campaignId: string,
     org: NonNullable<UpdateCampaignDto['organization']>,
   ) {
-    await this.prisma.campaignOrganizationDetail.upsert({
+    return this.prisma.campaignOrganizationDetail.upsert({
       where: { campaignId },
       create: {
         campaignId,
@@ -341,7 +347,7 @@ export class CampaignsService {
     dto: UpdateCampaignDto,
     actor: JwtPayload,
     clientInfo?: ClientInfo,
-  ): Promise<Campaign> {
+  ) {
     const campaign = await this.findById(campaignId);
 
     const data = this.buildUpdateData(dto);
@@ -355,9 +361,14 @@ export class CampaignsService {
       await this.upsertMilestones(campaignId, dto.milestones);
     }
 
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
     const effectiveRecipientType = dto.recipientType ?? campaign.recipientType;
     if (effectiveRecipientType === 'ORGANISATION' && dto.organization) {
-      await this.upsertOrganizationDetail(campaignId, dto.organization);
+      organizationDetail = await this.upsertOrganizationDetail(campaignId, dto.organization);
+    } else {
+      organizationDetail = await this.prisma.campaignOrganizationDetail.findUnique({
+        where: { campaignId },
+      });
     }
 
     await this.redis.del(`campaign:${campaign.slug}`);
@@ -376,7 +387,7 @@ export class CampaignsService {
       ...clientInfo,
     });
 
-    return updated;
+    return { ...updated, organizationDetail };
   }
 
   private buildUpdateData(dto: UpdateCampaignDto): Prisma.CampaignUpdateInput {
@@ -663,7 +674,13 @@ export class CampaignsService {
     const where = { createdById: userId, deletedAt: null };
 
     const [campaigns, total] = await this.prisma.$transaction([
-      this.prisma.campaign.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } }),
+      this.prisma.campaign.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { createdAt: 'desc' },
+        include: { organizationDetail: true },
+      }),
       this.prisma.campaign.count({ where }),
     ]);
 
@@ -689,7 +706,7 @@ export class CampaignsService {
   async findMyOne(campaignId: string, userId: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, createdById: userId, deletedAt: null },
-      include: { bankDetails: true, documents: true },
+      include: { bankDetails: true, documents: true, organizationDetail: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
