@@ -42,3 +42,26 @@ export class DeclineKycDto {
   @MinLength(20)
   reason: string;
 }
+
+export class UpdateKycSubmissionDto {
+  @ApiPropertyOptional({ enum: KycTierTargetDto, description: 'Tier being applied for' })
+  @IsOptional()
+  @IsEnum(KycTierTargetDto)
+  targetTier?: KycTierTargetDto;
+
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Cloudinary URLs of uploaded identity documents (at least 1 required)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsUrl({}, { each: true })
+  documentUrls?: string[];
+
+  @ApiPropertyOptional({ description: 'National Identification Number (NIN) — 11 digits' })
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{11}$/, { message: 'NIN must be exactly 11 digits' })
+  nin?: string;
+}

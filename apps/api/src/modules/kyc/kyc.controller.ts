@@ -2,6 +2,8 @@ import {
   Controller,
   Get,
   Post,
+  Patch,
+  Delete,
   Body,
   Param,
   Query,
@@ -15,10 +17,13 @@ import {
   ApiBearerAuth,
   ApiOkResponse,
   ApiCreatedResponse,
+  ApiNoContentResponse,
+  ApiQuery,
 } from '@nestjs/swagger';
+import { KycStatus } from '@prisma/client';
 
 import { KycService } from './kyc.service';
-import { SubmitKycDto, DeclineKycDto } from './dto/kyc.dto';
+import { SubmitKycDto, DeclineKycDto, UpdateKycSubmissionDto } from './dto/kyc.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
@@ -55,6 +60,18 @@ export class KycController {
   getMyStatus(@CurrentUser() user: JwtPayload) {
     return this.kycService.getMyStatus(user.sub);
   }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Withdraw your own pending KYC submission' })
+  @ApiNoContentResponse()
+  withdraw(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.kycService.withdraw(id, user.sub, clientInfo);
+  }
 }
 
 // ── Admin routes ──────────────────────────────────────────────────────────────
@@ -74,11 +91,39 @@ export class AdminKycController {
     return this.kycService.getPendingQueue(+page, +limit);
   }
 
+  @Get()
+  @ApiOperation({
+    summary:
+      'List KYC submissions, optionally filtered by status (e.g. APPROVED/DECLINED) — unlike ' +
+      '/queue this includes reviewed submissions, so approved/declined KYC stays visible',
+  })
+  @ApiQuery({ name: 'status', enum: KycStatus, required: false })
+  @ApiOkResponse()
+  getSubmissions(
+    @Query('status') status?: KycStatus,
+    @Query('page') page = 1,
+    @Query('limit') limit = 20,
+  ) {
+    return this.kycService.getSubmissions(status, +page, +limit);
+  }
+
   @Get(':id')
   @ApiOperation({ summary: 'Get a single KYC submission' })
   @ApiOkResponse()
   getOne(@Param('id') id: string) {
     return this.kycService.getSubmission(id);
+  }
+
+  @Patch(':id')
+  @ApiOperation({ summary: "Correct a PENDING submission's fields before deciding it" })
+  @ApiOkResponse()
+  update(
+    @Param('id') id: string,
+    @CurrentUser() admin: JwtPayload,
+    @Body() dto: UpdateKycSubmissionDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.kycService.adminUpdate(id, admin.sub, dto, clientInfo);
   }
 
   @Post(':id/approve')
