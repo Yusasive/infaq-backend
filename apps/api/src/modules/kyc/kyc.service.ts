@@ -12,7 +12,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
 import { EmailJobType, UserRole } from '@infaq/types';
 import { MAX_KYC_RESUBMISSIONS } from '../../common/constants/kyc.constants';
-import { SubmitKycDto, DeclineKycDto } from './dto/kyc.dto';
+import { SubmitKycDto, DeclineKycDto, UpdateKycSubmissionDto } from './dto/kyc.dto';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
@@ -149,13 +149,22 @@ export class KycService {
   // ── Admin: Pending KYC queue ──────────────────────────────────────────────
 
   async getPendingQueue(page = 1, limit = 20) {
+    return this.getSubmissions(KycStatus.PENDING, page, limit);
+  }
+
+  // ── Admin: KYC submissions, optionally filtered by status ─────────────────
+  // Unlike getPendingQueue() (PENDING only, oldest-first — a work queue), this
+  // covers APPROVED/DECLINED/PERMANENTLY_REJECTED too (or all statuses when
+  // omitted), newest-first, so approved/declined submissions remain visible
+  // after they're reviewed instead of disappearing once cleared from the queue.
+  async getSubmissions(status?: KycStatus, page = 1, limit = 20) {
     const { skip, take } = paginate(page, limit);
-    const where = { status: KycStatus.PENDING };
+    const where = status ? { status } : {};
 
     const [submissions, total] = await this.prisma.$transaction([
       this.prisma.kycSubmission.findMany({
         where,
-        orderBy: { createdAt: 'asc' },
+        orderBy: { createdAt: 'desc' },
         skip,
         take,
         include: {
@@ -168,6 +177,7 @@ export class KycService {
               campaignerTier: true,
             },
           },
+          reviewedBy: { select: { id: true, email: true, firstName: true, lastName: true } },
         },
       }),
       this.prisma.kycSubmission.count({ where }),
@@ -354,5 +364,83 @@ export class KycService {
     });
 
     return { message: `KYC ${isPermanent ? 'permanently rejected' : 'declined'}` };
+  }
+
+  // ── Admin: Correct a submission's fields before deciding ──────────────────
+  // Restricted to PENDING submissions only — once a submission has been
+  // approved/declined it's a decided record and shouldn't be edited, to keep
+  // the audit trail (what was actually reviewed) intact.
+
+  async adminUpdate(
+    submissionId: string,
+    adminId: string,
+    dto: UpdateKycSubmissionDto,
+    clientInfo?: ClientInfo,
+  ) {
+    const submission = await this.prisma.kycSubmission.findUnique({
+      where: { id: submissionId },
+      include: { user: true },
+    });
+    if (!submission) throw new NotFoundException('KYC submission not found');
+    if (submission.status !== KycStatus.PENDING) {
+      throw new BadRequestException(`Cannot edit a submission with status ${submission.status}`);
+    }
+
+    const updated = await this.prisma.kycSubmission.update({
+      where: { id: submissionId },
+      data: {
+        targetTier: dto.targetTier as KycTierTarget | undefined,
+        documentUrls: dto.documentUrls,
+        nin: dto.nin,
+      },
+    });
+
+    await this.auditLogs.log({
+      actorId: adminId,
+      category: AuditCategory.KYC,
+      action: AUDIT_ACTIONS.KYC_SUBMISSION_UPDATED,
+      targetType: 'KycSubmission',
+      targetId: submissionId,
+      description: `Edited KYC submission for ${submission.user.email}`,
+      metadata: { fields: Object.keys(dto) },
+      ...clientInfo,
+    });
+
+    this.logger.log(`KYC submission updated: submission=${submissionId} by admin=${adminId}`);
+
+    return updated;
+  }
+
+  // ── Campaigner: Withdraw your own pending submission ───────────────────────
+  // Only PENDING is withdrawable — an already-decided (APPROVED/DECLINED/
+  // PERMANENTLY_REJECTED) submission is a review outcome that must stay for
+  // the audit trail, so it can't be withdrawn. A pending one was never
+  // decided, so deleting it outright (rather than soft-deleting) is fine.
+
+  async withdraw(submissionId: string, userId: string, clientInfo?: ClientInfo): Promise<void> {
+    const submission = await this.prisma.kycSubmission.findFirst({
+      where: { id: submissionId, userId },
+    });
+    if (!submission) throw new NotFoundException('KYC submission not found');
+    if (submission.status !== KycStatus.PENDING) {
+      throw new BadRequestException(
+        `Cannot withdraw a submission with status ${submission.status}`,
+      );
+    }
+
+    await this.prisma.kycSubmission.delete({ where: { id: submissionId } });
+
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.KYC,
+      action: AUDIT_ACTIONS.KYC_SUBMISSION_WITHDRAWN,
+      targetType: 'KycSubmission',
+      targetId: submissionId,
+      description: `Campaigner withdrew their pending KYC submission (${submission.targetTier})`,
+      metadata: { targetTier: submission.targetTier },
+      ...clientInfo,
+    });
+
+    this.logger.log(`KYC submission withdrawn: submission=${submissionId} user=${userId}`);
   }
 }

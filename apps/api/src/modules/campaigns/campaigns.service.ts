@@ -58,7 +58,7 @@ export class CampaignsService {
     if (cached) return cached;
 
     const where: Prisma.CampaignWhereInput = {
-      status: CampaignStatus.LIVE,
+      status: { in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED] },
       deletedAt: null,
       ...(causeType && { causeType }),
       ...(givingType && { givingType }),
@@ -75,6 +75,7 @@ export class CampaignsService {
         take,
         include: {
           createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+          organizationDetail: true,
           _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
         },
       }),
@@ -95,6 +96,7 @@ export class CampaignsService {
     const enriched = campaigns.map((c) => ({
       ...c,
       amountRaisedKobo: raisedMap[c.id] ?? '0',
+      organizerName: this.organizerName(c),
     }));
 
     const result = buildPaginatedResponse(enriched, total, page, limit);
@@ -113,6 +115,7 @@ export class CampaignsService {
       where: { OR: [{ slug }, { previousSlug: slug }], deletedAt: null },
       include: {
         createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+        organizationDetail: true,
         milestones: { orderBy: { targetKobo: 'asc' } },
         updates: { orderBy: { createdAt: 'desc' }, take: 5 },
         documents: true,
@@ -133,6 +136,7 @@ export class CampaignsService {
 
     const result = {
       ...campaign,
+      organizerName: this.organizerName(campaign),
       stats: {
         totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
         donorCount: campaign._count.donations,
@@ -174,15 +178,19 @@ export class CampaignsService {
     dto: CreateCampaignDto,
     clientInfo?: ClientInfo,
     source: 'USER' | 'ADMIN' = 'USER',
-  ): Promise<Campaign> {
+  ) {
     const story = sanitizeHtml(dto.story);
 
     if (dto.isZakatEligible && !dto.zakatJustification) {
       throw new BadRequestException('zakatJustification is required when isZakatEligible is true');
     }
 
-    // Enforce KYC tier goal cap
-    await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
+    // Enforce KYC tier goal cap — admins creating campaigns via the admin-override
+    // endpoint aren't campaigners and don't hold a campaignerTier from KYC, so the
+    // cap only applies to self-service campaigner submissions.
+    if (source === 'USER') {
+      await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
+    }
 
     const data = {
       title: dto.title,
@@ -205,6 +213,21 @@ export class CampaignsService {
     };
 
     const campaign = await this.createWithUniqueSlug(data);
+
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
+    if (dto.recipientType === 'ORGANISATION' && dto.organization) {
+      organizationDetail = await this.prisma.campaignOrganizationDetail.create({
+        data: {
+          campaignId: campaign.id,
+          organizationName: dto.organization.organizationName,
+          organizationType: dto.organization.organizationType,
+          registrationNumber: dto.organization.registrationNumber,
+          registrationDocumentUrl: dto.organization.registrationDocumentUrl,
+          contactPersonName: dto.organization.contactPersonName,
+          contactPersonPhone: dto.organization.contactPersonPhone,
+        },
+      });
+    }
 
     // Mark user as campaigner if first campaign
     await this.prisma.user.update({
@@ -233,7 +256,7 @@ export class CampaignsService {
       ...clientInfo,
     });
 
-    return campaign;
+    return { ...campaign, organizationDetail };
   }
 
   private async createWithUniqueSlug(
@@ -256,7 +279,7 @@ export class CampaignsService {
 
   // ── Campaigner: Update draft/rejected campaign ────────────────────────────
 
-  async update(campaignId: string, userId: string, dto: UpdateCampaignDto): Promise<Campaign> {
+  async update(campaignId: string, userId: string, dto: UpdateCampaignDto) {
     const campaign = await this.findOwned(campaignId, userId);
 
     if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
@@ -275,7 +298,43 @@ export class CampaignsService {
       await this.upsertMilestones(campaignId, dto.milestones);
     }
 
-    return updated;
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
+    const effectiveRecipientType = dto.recipientType ?? campaign.recipientType;
+    if (effectiveRecipientType === 'ORGANISATION' && dto.organization) {
+      organizationDetail = await this.upsertOrganizationDetail(campaignId, dto.organization);
+    } else {
+      organizationDetail = await this.prisma.campaignOrganizationDetail.findUnique({
+        where: { campaignId },
+      });
+    }
+
+    return { ...updated, organizationDetail };
+  }
+
+  private async upsertOrganizationDetail(
+    campaignId: string,
+    org: NonNullable<UpdateCampaignDto['organization']>,
+  ) {
+    return this.prisma.campaignOrganizationDetail.upsert({
+      where: { campaignId },
+      create: {
+        campaignId,
+        organizationName: org.organizationName,
+        organizationType: org.organizationType,
+        registrationNumber: org.registrationNumber,
+        registrationDocumentUrl: org.registrationDocumentUrl,
+        contactPersonName: org.contactPersonName,
+        contactPersonPhone: org.contactPersonPhone,
+      },
+      update: {
+        organizationName: org.organizationName,
+        organizationType: org.organizationType,
+        registrationNumber: org.registrationNumber,
+        registrationDocumentUrl: org.registrationDocumentUrl,
+        contactPersonName: org.contactPersonName,
+        contactPersonPhone: org.contactPersonPhone,
+      },
+    });
   }
 
   // ── Admin: Override any campaign field, regardless of owner or status ─────
@@ -288,7 +347,7 @@ export class CampaignsService {
     dto: UpdateCampaignDto,
     actor: JwtPayload,
     clientInfo?: ClientInfo,
-  ): Promise<Campaign> {
+  ) {
     const campaign = await this.findById(campaignId);
 
     const data = this.buildUpdateData(dto);
@@ -300,6 +359,16 @@ export class CampaignsService {
 
     if (dto.milestones !== undefined) {
       await this.upsertMilestones(campaignId, dto.milestones);
+    }
+
+    let organizationDetail: Prisma.CampaignOrganizationDetailGetPayload<object> | null = null;
+    const effectiveRecipientType = dto.recipientType ?? campaign.recipientType;
+    if (effectiveRecipientType === 'ORGANISATION' && dto.organization) {
+      organizationDetail = await this.upsertOrganizationDetail(campaignId, dto.organization);
+    } else {
+      organizationDetail = await this.prisma.campaignOrganizationDetail.findUnique({
+        where: { campaignId },
+      });
     }
 
     await this.redis.del(`campaign:${campaign.slug}`);
@@ -318,7 +387,7 @@ export class CampaignsService {
       ...clientInfo,
     });
 
-    return updated;
+    return { ...updated, organizationDetail };
   }
 
   private buildUpdateData(dto: UpdateCampaignDto): Prisma.CampaignUpdateInput {
@@ -605,7 +674,13 @@ export class CampaignsService {
     const where = { createdById: userId, deletedAt: null };
 
     const [campaigns, total] = await this.prisma.$transaction([
-      this.prisma.campaign.findMany({ where, skip, take, orderBy: { createdAt: 'desc' } }),
+      this.prisma.campaign.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { createdAt: 'desc' },
+        include: { organizationDetail: true },
+      }),
       this.prisma.campaign.count({ where }),
     ]);
 
@@ -631,7 +706,7 @@ export class CampaignsService {
   async findMyOne(campaignId: string, userId: string) {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, createdById: userId, deletedAt: null },
-      include: { bankDetails: true, documents: true },
+      include: { bankDetails: true, documents: true, organizationDetail: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
@@ -688,7 +763,14 @@ export class CampaignsService {
           where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK' },
           _sum: { amountKobo: true },
         }),
-        this.prisma.campaign.count({ where: { status: CampaignStatus.LIVE, deletedAt: null } }),
+        this.prisma.campaign.count({
+          where: {
+            status: {
+              in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED],
+            },
+            deletedAt: null,
+          },
+        }),
         this.prisma.donation.groupBy({
           by: ['donorEmail'],
           where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK', donorEmail: { not: null } },
@@ -792,6 +874,22 @@ export class CampaignsService {
 
   // ── Private Helpers ───────────────────────────────────────────────────────
 
+  // Public-facing "raised by" name — organisation campaigns show the org name
+  // instead of the individual campaigner who submitted it.
+  private organizerName(campaign: {
+    recipientType: string;
+    organizationDetail?: { organizationName: string } | null;
+    createdBy?: { firstName: string | null; lastName: string | null } | null;
+  }): string {
+    if (campaign.recipientType === 'ORGANISATION' && campaign.organizationDetail) {
+      return campaign.organizationDetail.organizationName;
+    }
+    return (
+      `${campaign.createdBy?.firstName ?? ''} ${campaign.createdBy?.lastName ?? ''}`.trim() ||
+      'Anonymous'
+    );
+  }
+
   async findOwned(campaignId: string, userId: string): Promise<Campaign> {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, createdById: userId, deletedAt: null },
@@ -811,7 +909,7 @@ export class CampaignsService {
   private async validateForSubmission(campaignId: string): Promise<void> {
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: campaignId },
-      include: { bankDetails: true, documents: true },
+      include: { bankDetails: true, documents: true, organizationDetail: true },
     });
 
     if (!campaign) throw new NotFoundException('Campaign not found');
@@ -830,6 +928,9 @@ export class CampaignsService {
     if (campaign.documents.length < 1) errors.push('documents (min 1)');
     if (campaign.isZakatEligible && !campaign.zakatJustification) {
       errors.push('zakatJustification (required for zakat-eligible campaigns)');
+    }
+    if (campaign.recipientType === 'ORGANISATION' && !campaign.organizationDetail) {
+      errors.push('organizationDetail');
     }
 
     if (errors.length > 0) {

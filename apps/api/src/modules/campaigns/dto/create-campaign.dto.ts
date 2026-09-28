@@ -12,10 +12,55 @@ import {
   ArrayMinSize,
   ArrayMaxSize,
   IsPhoneNumber,
+  IsUrl,
+  IsDefined,
+  ValidateIf,
+  ValidateNested,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { CauseType, GivingType, RecipientType, UrgencyLevel } from '@prisma/client';
+import {
+  CauseType,
+  GivingType,
+  OrganizationType,
+  RecipientType,
+  UrgencyLevel,
+} from '@prisma/client';
+
+export class OrganizationDetailInputDto {
+  @ApiProperty({ example: 'Masjid Al-Noor Foundation' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(150)
+  organizationName: string;
+
+  @ApiProperty({ enum: OrganizationType, example: OrganizationType.NGO })
+  @IsEnum(OrganizationType)
+  organizationType: OrganizationType;
+
+  @ApiProperty({ example: 'RC1234567' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(50)
+  registrationNumber: string;
+
+  @ApiProperty({
+    example:
+      'https://res.cloudinary.com/example/raw/upload/organizations/documents/private/doc.pdf',
+  })
+  @IsUrl()
+  registrationDocumentUrl: string;
+
+  @ApiProperty({ example: 'Jane Doe' })
+  @IsString()
+  @MinLength(2)
+  @MaxLength(100)
+  contactPersonName: string;
+
+  @ApiProperty({ example: '+2348012345678' })
+  @IsString()
+  contactPersonPhone: string;
+}
 
 export class CreateCampaignDto {
   @ApiProperty({ example: 'Help Rebuild Masjid Al-Noor' })
@@ -92,6 +137,16 @@ export class CreateCampaignDto {
   @ApiProperty({ enum: RecipientType, example: RecipientType.CHARITY })
   @IsEnum(RecipientType)
   recipientType: RecipientType;
+
+  @ApiPropertyOptional({
+    type: OrganizationDetailInputDto,
+    description: 'Required when recipientType = ORGANISATION',
+  })
+  @ValidateIf((o) => o.recipientType === RecipientType.ORGANISATION)
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => OrganizationDetailInputDto)
+  organization?: OrganizationDetailInputDto;
 
   @ApiPropertyOptional({ example: 'Lagos, Nigeria' })
   @IsOptional()
