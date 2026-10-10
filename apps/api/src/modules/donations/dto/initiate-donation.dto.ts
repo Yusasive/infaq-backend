@@ -8,6 +8,7 @@ import {
   IsBoolean,
   IsEmail,
   MaxLength,
+  Matches,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -70,4 +71,18 @@ export class InitiateDonationDto {
   @IsOptional()
   @IsBoolean()
   coverFee?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'Where the donor came from — pass the `ref` query param through, e.g. "blog-<postId>" from a blog post CTA',
+    example: 'blog-clx1abc23def',
+    maxLength: 100,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  @Matches(/^[a-zA-Z0-9][a-zA-Z0-9:_-]*$/, {
+    message: 'referralSource may only contain letters, numbers, ":", "_" and "-"',
+  })
+  referralSource?: string;
 }

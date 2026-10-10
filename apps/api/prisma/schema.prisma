@@ -131,6 +131,10 @@ enum NotificationType {
   KYC_DECLINED
   CAMPAIGN_UPDATE
   SYSTEM
+  BLOG_COMMENT_APPROVED
+  BLOG_COMMENT_REPLY
+  BLOG_POST_SUBMITTED
+  BLOG_POST_REVIEWED
 }
 
 enum CampaignerTier {
@@ -178,6 +182,34 @@ enum TicketStatus {
   CLOSED
 }
 
+// A PUBLISHED post with a future publishedAt is "scheduled" — public queries only return posts
+// whose publishedAt <= now(), so no cron job is needed to flip it live.
+enum BlogPostStatus {
+  DRAFT
+  // Submitted by an editor or campaigner contributor — waiting for an admin to publish.
+  PENDING_REVIEW
+  PUBLISHED
+  ARCHIVED
+}
+
+enum BlogReactionType {
+  LIKE
+  JAZAKALLAH_KHAYR
+  INSIGHTFUL
+}
+
+enum BlogSubscriberStatus {
+  PENDING
+  ACTIVE
+  UNSUBSCRIBED
+}
+
+enum BlogCommentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
 enum AuditCategory {
   AUTH
   ADMIN
@@ -188,6 +220,7 @@ enum AuditCategory {
   TICKET
   CONTACT
   NOTIFICATION
+  BLOG
 }
 
 enum AuditStatus {
@@ -208,6 +241,8 @@ model User {
   phone         String?
   avatarUrl     String?
   bio           String?
+  // Blog contributor permission — independent of `role` so it grants no admin-dashboard access.
+  isBlogEditor  Boolean   @default(false)
   dateOfBirth   DateTime?
   gender        Gender?
   country       String?
@@ -235,6 +270,14 @@ model User {
   ticketResolutions       SupportTicket[]          @relation("TicketResolver")
   contactReplies          ContactMessage[]         @relation("ContactReplier")
   auditLogs               AuditLog[]
+  blogPosts               BlogPost[]               @relation("BlogPostAuthor")
+  blogComments            BlogComment[]            @relation("BlogCommentAuthor")
+  blogCommentModerations  BlogComment[]            @relation("BlogCommentModerator")
+  blogReviews             BlogPost[]               @relation("BlogPostReviewer")
+  blogRevisions           BlogPostRevision[]
+  blogReactions           BlogPostReaction[]
+  blogBookmarks           BlogBookmark[]
+  blogSubscription        BlogSubscriber?
 
   @@index([email])
   @@index([role])
@@ -311,6 +354,7 @@ model Campaign {
   withdrawals             Withdrawal[]
   reviewLogs              CampaignReviewLog[]
   notificationPreferences NotificationPreference[]
+  blogPosts               BlogPost[]
 
   createdBy   User @relation("CampaignOwner", fields: [createdById], references: [id])
 
@@ -359,6 +403,8 @@ model Donation {
   recurringPlanId  String?
   receiptSentAt    DateTime?
   ipAddress        String?
+  // Where the donor came from, e.g. "blog-<postId>" for a blog post's campaign CTA.
+  referralSource   String?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
@@ -371,6 +417,7 @@ model Donation {
   @@index([donorId])
   @@index([status])
   @@index([gatewayReference])
+  @@index([referralSource])
 }
 
 model RecurringPlan {
@@ -637,4 +684,209 @@ model AuditLog {
   @@index([action])
   @@index([targetType, targetId])
   @@index([createdAt])
+}
+
+// ─── Blog ─────────────────────────────────────────────────────────────────────
+
+model BlogCategory {
+  id          String   @id @default(cuid())
+  slug        String   @unique
+  name        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  posts BlogPost[]
+}
+
+model BlogTag {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  name      String   @unique
+  createdAt DateTime @default(now())
+
+  posts BlogPost[]
+}
+
+model BlogPost {
+  id                 String         @id @default(cuid())
+  slug               String         @unique
+  // Slugs this post was reachable at before being renamed — GET /blog/posts/:slug resolves
+  // them and tells the client to redirect, so shared links keep working.
+  previousSlugs      String[]       @default([])
+  title              String
+  excerpt            String
+  // Sanitized HTML from the admin rich-text editor (see sanitizeHtml).
+  content            String
+  coverImageUrl      String?
+  coverImageAlt      String?
+  status             BlogPostStatus @default(DRAFT)
+  isFeatured         Boolean        @default(false)
+  allowComments      Boolean        @default(true)
+  readingTimeMinutes Int            @default(1)
+  viewCount          Int            @default(0)
+  metaTitle          String?
+  metaDescription    String?
+  publishedAt        DateTime?
+  // Weighted title/excerpt/body full-text index — a Postgres GENERATED column maintained by
+  // the database (see the add_blog_enhancements migration), never written by the app.
+  searchVector       Unsupported("tsvector")? @default(dbgenerated())
+
+  // Review workflow for editor/campaigner contributions.
+  submittedAt  DateTime?
+  reviewedById String?
+  reviewedAt   DateTime?
+  reviewNote   String?
+
+  // Newsletter: emailed to subscribers once live unless sendNewsletter is false.
+  sendNewsletter   Boolean   @default(true)
+  newsletterSentAt DateTime?
+
+  // Bumping this invalidates every draft preview link issued for the post.
+  previewTokenVersion Int @default(0)
+
+  seriesId    String?
+  seriesOrder Int?
+
+  authorId   String
+  categoryId String?
+  // Optional campaign the post promotes/reports on — surfaced as a CTA on the post page.
+  campaignId String?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  author     User               @relation("BlogPostAuthor", fields: [authorId], references: [id])
+  reviewedBy User?              @relation("BlogPostReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  category   BlogCategory?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  campaign   Campaign?          @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  series     BlogSeries?        @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  tags       BlogTag[]
+  comments   BlogComment[]
+  revisions  BlogPostRevision[]
+  reactions  BlogPostReaction[]
+  bookmarks  BlogBookmark[]
+  dailyStats BlogPostDailyStat[]
+
+  @@index([status, publishedAt])
+  @@index([categoryId])
+  @@index([authorId])
+  @@index([isFeatured])
+  @@index([deletedAt])
+  @@index([seriesId, seriesOrder])
+  @@index([previousSlugs], type: Gin)
+  @@index([searchVector], type: Gin)
+}
+
+model BlogComment {
+  id            String            @id @default(cuid())
+  postId        String
+  authorId      String
+  // One level of threading: replies point at a top-level comment.
+  parentId      String?
+  body          String
+  status        BlogCommentStatus @default(PENDING)
+  moderatedById String?
+  moderatedAt   DateTime?
+  // Set when the spam filter matched — the comment is held and surfaced first to moderators.
+  flaggedReason String?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  post        BlogPost      @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author      User          @relation("BlogCommentAuthor", fields: [authorId], references: [id])
+  moderatedBy User?         @relation("BlogCommentModerator", fields: [moderatedById], references: [id], onDelete: SetNull)
+  parent      BlogComment?  @relation("BlogCommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     BlogComment[] @relation("BlogCommentReplies")
+
+  @@index([postId, status])
+  @@index([authorId])
+  @@index([status])
+  @@index([parentId])
+}
+
+model BlogSeries {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  title         String   @unique
+  description   String?
+  coverImageUrl String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  posts BlogPost[]
+}
+
+model BlogPostRevision {
+  id         String   @id @default(cuid())
+  postId     String
+  version    Int
+  title      String
+  excerpt    String
+  content    String
+  editedById String?
+  createdAt  DateTime @default(now())
+
+  post     BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  editedBy User?    @relation(fields: [editedById], references: [id], onDelete: SetNull)
+
+  @@unique([postId, version])
+}
+
+model BlogPostReaction {
+  id        String           @id @default(cuid())
+  postId    String
+  userId    String
+  type      BlogReactionType
+  createdAt DateTime         @default(now())
+
+  post BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId, type])
+  @@index([userId])
+}
+
+model BlogBookmark {
+  id        String   @id @default(cuid())
+  postId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  post BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([postId])
+}
+
+// Unique views per post per day (one per visitor per day — see BlogViewsService).
+model BlogPostDailyStat {
+  id     String   @id @default(cuid())
+  postId String
+  date   DateTime @db.Date
+  views  Int      @default(0)
+
+  post BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, date])
+  @@index([date])
+}
+
+model BlogSubscriber {
+  id             String               @id @default(cuid())
+  email          String               @unique
+  status         BlogSubscriberStatus @default(PENDING)
+  // Opaque token for the confirm / unsubscribe links — never exposed via the API.
+  token          String               @unique
+  userId         String?              @unique
+  confirmedAt    DateTime?
+  unsubscribedAt DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([status])
 }

@@ -20,6 +20,7 @@ import { ContactModule } from './modules/contact/contact.module';
 import { QueueModule } from './modules/queue/queue.module';
 import { UploadsModule } from './modules/uploads/uploads.module';
 import { HealthModule } from './modules/health/health.module';
+import { BlogModule } from './modules/blog/blog.module';
 import { PrismaService } from './common/services/prisma.service';
 import { RedisService } from './common/services/redis.service';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
@@ -112,6 +113,7 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
     TicketsModule,
     ContactModule,
     UploadsModule,
+    BlogModule,
     HealthModule,
   ],
   providers: [

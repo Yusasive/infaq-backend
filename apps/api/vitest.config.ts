@@ -12,13 +12,13 @@ export default defineConfig({
       thresholds: { lines: 80, functions: 80, branches: 70 },
     },
     alias: {
-      '@infaq/types': resolve(__dirname, '../../packages/types/src'),
+      '@infaq/types': resolve(__dirname, '../../packages/types/src/index.ts'),
       '@infaq/validators': resolve(__dirname, '../../packages/validators/src'),
     },
   },
   resolve: {
     alias: {
-      '@infaq/types': resolve(__dirname, '../../packages/types/src'),
+      '@infaq/types': resolve(__dirname, '../../packages/types/src/index.ts'),
       '@infaq/validators': resolve(__dirname, '../../packages/validators/src'),
     },
   },

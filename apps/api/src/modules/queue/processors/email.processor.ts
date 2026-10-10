@@ -733,6 +733,48 @@ export class EmailProcessor extends WorkerHost {
           }),
         };
 
+      // ── Blog ──────────────────────────────────────────────────────────────
+
+      case EmailJobType.BLOG_NEWSLETTER_CONFIRM:
+        return {
+          subject: 'Confirm your infaq.ng blog subscription',
+          html: this.buildEmail({
+            heading: 'Confirm your subscription',
+            greeting: 'As-salamu Alaykum,',
+            paragraphs: [
+              `Please confirm that you'd like to receive new posts from the <strong>infaq.ng</strong> blog — impact stories, announcements and guides on Islamic giving.`,
+            ],
+            cta: { label: 'Confirm Subscription', url: p.confirmUrl },
+            note: `If you didn't request this, you can safely ignore this email — you won't be subscribed.`,
+          }),
+        };
+
+      case EmailJobType.BLOG_NEW_POST:
+        return {
+          subject: `New on the infaq.ng blog: ${p.postTitle}`,
+          html: this.buildEmail({
+            heading: p.postTitle,
+            greeting: 'As-salamu Alaykum,',
+            paragraphs: [p.postExcerpt],
+            cta: { label: 'Read the Full Post', url: p.postUrl },
+            note: `You're receiving this because you subscribed to the infaq.ng blog. <a href="${p.unsubscribeUrl}" style="color:inherit;">Unsubscribe</a>.`,
+          }),
+        };
+
+      case EmailJobType.BLOG_COMMENTS_AWAITING_MODERATION:
+        return {
+          subject: `[Blog] ${p.pendingCount} comment(s) awaiting moderation`,
+          html: this.buildEmail({
+            heading: 'Blog comments awaiting moderation',
+            paragraphs: [
+              `There are <strong>${p.pendingCount}</strong> blog comment(s) waiting for review. Comments flagged by the spam filter are listed first.`,
+            ],
+            cta: { label: 'Open Moderation Queue', url: p.dashboardUrl, color: '#B45309' },
+            note: 'You will receive at most one of these reminders per hour.',
+            isAdmin: true,
+          }),
+        };
+
       default:
         return {
           subject: 'Notification from infaq.ng',

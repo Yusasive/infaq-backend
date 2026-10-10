@@ -12,18 +12,19 @@ Generate a Cloudinary signed upload URL. The client uses this URL to upload file
 
 **Request Body**
 
-| Field        | Type                              | Required | Description                                               |
-| ------------ | --------------------------------- | -------- | --------------------------------------------------------- |
-| `type`       | `cover` \| `update` \| `document` | true     | Type of upload                                            |
-| `campaignId` | string                            | false    | Required for `update` and `document` types (unless admin) |
+| Field        | Type                                                                   | Required | Description                                               |
+| ------------ | ---------------------------------------------------------------------- | -------- | --------------------------------------------------------- |
+| `type`       | `cover` \| `update` \| `document` \| `kyc` \| `org-document` \| `blog` | true     | Type of upload                                            |
+| `campaignId` | string                                                                 | false    | Required for `update` and `document` types (unless admin) |
 
 **Permissions**
 
-| Type       | Who can upload                          |
-| ---------- | --------------------------------------- |
-| `cover`    | Any authenticated user                  |
-| `update`   | Campaigner (must own campaign) or Admin |
-| `document` | Campaigner (must own campaign) or Admin |
+| Type       | Who can upload                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------- |
+| `cover`    | Any authenticated user                                                                                         |
+| `update`   | Campaigner (must own campaign) or Admin                                                                        |
+| `document` | Campaigner (must own campaign) or Admin                                                                        |
+| `blog`     | Admins, blog editors and campaigners — uploads to `blog/images`. Blog posts reject images hosted anywhere else |
 
 **Response** `200`
 

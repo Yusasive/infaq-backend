@@ -98,6 +98,7 @@ export class DonationsService {
         visibility: dto.visibility ?? 'PUBLIC_ALL',
         isRecurring: dto.isRecurring ?? false,
         ipAddress: ip,
+        referralSource: dto.referralSource,
       },
     });
 
