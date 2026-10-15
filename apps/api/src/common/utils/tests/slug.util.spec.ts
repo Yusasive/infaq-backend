@@ -11,6 +11,7 @@ describe('generateSlug', () => {
       'about',
       'admin',
       'api',
+      'blog',
       'campaigner',
       'campaigns',
       'contact',

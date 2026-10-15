@@ -18,9 +18,9 @@ import { isAdminRole } from '../../common/utils/role.util';
 import { JwtPayload } from '@infaq/types';
 
 class SignedUrlRequestDto {
-  @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc', 'org-document'] })
-  @IsIn(['cover', 'update', 'document', 'kyc', 'org-document'])
-  type: 'cover' | 'update' | 'document' | 'kyc' | 'org-document';
+  @ApiProperty({ enum: ['cover', 'update', 'document', 'kyc', 'org-document', 'blog'] })
+  @IsIn(['cover', 'update', 'document', 'kyc', 'org-document', 'blog'])
+  type: 'cover' | 'update' | 'document' | 'kyc' | 'org-document' | 'blog';
 
   @ApiProperty({ required: false })
   @IsOptional()
@@ -65,6 +65,7 @@ export class UploadsController {
       document: 'campaigns/documents/private',
       kyc: 'kyc/documents/private',
       'org-document': 'organizations/documents/private',
+      blog: 'blog/images',
     };
 
     return this.cloudinary.generateSignedUploadUrl(
@@ -84,8 +85,21 @@ export class UploadsController {
   private async assertCanUpload(dto: SignedUrlRequestDto, user: JwtPayload): Promise<void> {
     const isAdmin = isAdminRole(user.role);
 
-    // KYC uploads are restricted to campaigners and admins; no campaignId needed
-    if (dto.type === 'kyc') {
+    // Blog images (covers + inline editor images): anyone who can write posts — admins, blog
+    // editors, and campaigners writing about their campaigns. Editor status is read from the DB
+    // so a revoked editor loses upload access immediately.
+    if (dto.type === 'blog') {
+      if (!isAdmin && !user.isCampaigner) {
+        const editor = await this.prisma.user.findFirst({
+          where: { id: user.sub, isBlogEditor: true, deletedAt: null },
+          select: { id: true },
+        });
+        if (!editor) {
+          throw new ForbiddenException('Only blog authors can upload blog images');
+        }
+      }
+    } else if (dto.type === 'kyc') {
+      // KYC uploads are restricted to campaigners and admins; no campaignId needed
       if (!isAdmin && !user.isCampaigner) {
         throw new ForbiddenException('Insufficient permissions to upload KYC documents');
       }

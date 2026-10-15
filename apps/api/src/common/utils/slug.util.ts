@@ -9,6 +9,7 @@ const RESERVED_SLUGS = new Set([
   'about',
   'admin',
   'api',
+  'blog',
   'campaigner',
   'campaigns',
   'contact',

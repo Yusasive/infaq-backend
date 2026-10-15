@@ -13,18 +13,19 @@ Initiate a donation and receive a Paystack payment access code.
 
 **Request Body**
 
-| Field         | Type                   | Required | Description                                        |
-| ------------- | ---------------------- | -------- | -------------------------------------------------- |
-| `campaignId`  | string                 | true     | Target campaign ID                                 |
-| `amountKobo`  | number                 | true     | Min 50,000 (₦500), max 100,000,000 (₦1,000,000)    |
-| `currency`    | string                 | false    | Default: `NGN`                                     |
-| `donorName`   | string                 | false    | Max 200 chars                                      |
-| `donorEmail`  | string                 | false    | Valid email                                        |
-| `message`     | string                 | false    | Max 200 chars                                      |
-| `visibility`  | enum `DonorVisibility` | false    | Default: `PUBLIC_ALL`                              |
-| `isRecurring` | boolean                | false    | Default: `false`                                   |
-| `frequency`   | enum `RecurringFreq`   | false    | Required if `isRecurring=true`                     |
-| `coverFee`    | boolean                | false    | Donor opts to cover Paystack fee. Default: `false` |
+| Field            | Type                   | Required | Description                                                                                                                                     |
+| ---------------- | ---------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `campaignId`     | string                 | true     | Target campaign ID                                                                                                                              |
+| `amountKobo`     | number                 | true     | Min 50,000 (₦500), max 100,000,000 (₦1,000,000)                                                                                                 |
+| `currency`       | string                 | false    | Default: `NGN`                                                                                                                                  |
+| `donorName`      | string                 | false    | Max 200 chars                                                                                                                                   |
+| `donorEmail`     | string                 | false    | Valid email                                                                                                                                     |
+| `message`        | string                 | false    | Max 200 chars                                                                                                                                   |
+| `visibility`     | enum `DonorVisibility` | false    | Default: `PUBLIC_ALL`                                                                                                                           |
+| `isRecurring`    | boolean                | false    | Default: `false`                                                                                                                                |
+| `frequency`      | enum `RecurringFreq`   | false    | Required if `isRecurring=true`                                                                                                                  |
+| `coverFee`       | boolean                | false    | Donor opts to cover Paystack fee. Default: `false`                                                                                              |
+| `referralSource` | string                 | false    | Attribution, e.g. `blog-<postId>` from a blog post's donate button (pass the `ref` URL param through). Letters, digits, `:` `_` `-`, ≤100 chars |
 
 **Response** `201`
 
