@@ -143,8 +143,8 @@ describe('AdminService.hardDeleteCampaign', () => {
 
       await service.hardDeleteCampaign(CAMPAIGN_ID, REASON, actor);
 
-      expect(redis.del).toHaveBeenCalledWith(`campaign:${CAMPAIGN_SLUG}`);
       expect(redis.del).toHaveBeenCalledWith(`campaign:stats:${CAMPAIGN_SLUG}`);
+      expect(redis.delPattern).toHaveBeenCalledWith('campaign:list:*');
       expect(redis.del).toHaveBeenCalledWith('platform:stats');
       expect(redis.del).toHaveBeenCalledWith('admin:dashboard:stats');
     });

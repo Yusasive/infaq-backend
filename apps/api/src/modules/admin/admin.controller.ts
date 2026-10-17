@@ -457,7 +457,9 @@ export class AdminController {
   }
 
   @Post('campaigns/:id/resume')
-  @ApiOperation({ summary: 'Resume a paused campaign' })
+  @ApiOperation({
+    summary: 'Resume a paused campaign, or reopen a completed one whose end date was extended',
+  })
   @ApiOkResponse({ schema: { example: { success: true, data: { status: 'LIVE' } } } })
   resumeCampaign(
     @Param('id') id: string,

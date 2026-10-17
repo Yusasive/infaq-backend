@@ -107,6 +107,16 @@ describe('DonationsService.initiate', () => {
     );
   });
 
+  it('rejects donations to a LIVE campaign whose end date has passed', async () => {
+    ctx.prisma.campaign.findFirst.mockResolvedValue(
+      liveCampaign({ endDate: new Date(Date.now() - 60_000) }),
+    );
+
+    await expect(ctx.service.initiate(baseDto(), null, '127.0.0.1')).rejects.toThrow(
+      'Campaign is not currently accepting donations',
+    );
+  });
+
   it('requires an authenticated donor for recurring donations', async () => {
     ctx.prisma.campaign.findFirst.mockResolvedValue(liveCampaign());
 
@@ -276,9 +286,14 @@ describe('DonationsService.verify', () => {
       customer: { email: 'donor@example.com' },
     });
 
+    ctx.prisma.campaign.findUnique.mockResolvedValue({ slug: 'help-kareemah' } as any);
+
     await ctx.service.verify(REFERENCE);
 
-    expect(ctx.redis.del).toHaveBeenCalledWith(`campaign:stats:${CAMPAIGN_ID}`);
+    // The public page is cached by SLUG — deleting by campaign id removed a key that never
+    // existed, so the raised total stayed stale after every verified card donation.
+    expect(ctx.redis.del).toHaveBeenCalledWith('campaign:stats:help-kareemah');
+    expect(ctx.redis.del).not.toHaveBeenCalledWith(`campaign:stats:${CAMPAIGN_ID}`);
     expect(ctx.redis.del).toHaveBeenCalledWith('platform:stats');
   });
 });
@@ -354,15 +369,54 @@ describe('DonationsService.manageRecurringPlan', () => {
     ctx.prisma.recurringPlan.findFirst.mockResolvedValue({
       id: 'plan_1',
       donorId: 'donor_1',
+      campaignId: CAMPAIGN_ID,
       gatewayPlanId: 'SUB_OLD',
     } as any);
+    ctx.prisma.campaign.findFirst.mockResolvedValue(liveCampaign());
     (ctx.paystack.resumeSubscription as any).mockResolvedValue('SUB_NEW');
 
     await ctx.service.manageRecurringPlan('plan_1', 'donor_1', 'resume');
 
     expect(ctx.prisma.recurringPlan.update).toHaveBeenCalledWith({
       where: { id: 'plan_1' },
-      data: { status: 'ACTIVE', gatewayPlanId: 'SUB_NEW' },
+      data: { status: 'ACTIVE', pausedByCampaign: false, gatewayPlanId: 'SUB_NEW' },
+    });
+  });
+
+  it('refuses to resume a plan whose campaign is not accepting donations', async () => {
+    ctx.prisma.recurringPlan.findFirst.mockResolvedValue({
+      id: 'plan_1',
+      donorId: 'donor_1',
+      campaignId: CAMPAIGN_ID,
+      status: 'PAUSED',
+      pausedByCampaign: true,
+      gatewayPlanId: 'SUB_1',
+    } as any);
+    ctx.prisma.campaign.findFirst.mockResolvedValue(
+      liveCampaign({ status: CampaignStatus.COMPLETED }),
+    );
+
+    await expect(ctx.service.manageRecurringPlan('plan_1', 'donor_1', 'resume')).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(ctx.paystack.resumeSubscription).not.toHaveBeenCalled();
+  });
+
+  it('does not re-disable a campaign-paused plan on Paystack when the donor pauses it', async () => {
+    ctx.prisma.recurringPlan.findFirst.mockResolvedValue({
+      id: 'plan_1',
+      donorId: 'donor_1',
+      status: 'PAUSED',
+      pausedByCampaign: true,
+      gatewayPlanId: 'SUB_1',
+    } as any);
+
+    await ctx.service.manageRecurringPlan('plan_1', 'donor_1', 'pause');
+
+    expect(ctx.paystack.pauseSubscription).not.toHaveBeenCalled();
+    expect(ctx.prisma.recurringPlan.update).toHaveBeenCalledWith({
+      where: { id: 'plan_1' },
+      data: { status: 'PAUSED', pausedByCampaign: false },
     });
   });
 });

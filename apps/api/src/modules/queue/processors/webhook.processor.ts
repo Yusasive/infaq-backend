@@ -6,8 +6,10 @@ import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { QUEUE_NAMES } from '../queue.constants';
-import { DonationStatus, WithdrawalStatus, NotificationType } from '@prisma/client';
+import { CampaignStatus, DonationStatus, WithdrawalStatus, NotificationType } from '@prisma/client';
 import { formatKoboToNaira } from '../../../common/utils/money.util';
+import { isCampaignAcceptingDonations } from '../../../common/utils/campaign.util';
+import { recordReachedMilestones } from '../../../common/utils/milestone.util';
 import { DlqJob } from './dlq.processor';
 
 @Injectable()
@@ -103,6 +105,7 @@ export class WebhookProcessor extends WorkerHost {
       await this.redis.del(`campaign:stats:${campaign.slug}`);
     }
     await this.redis.del('platform:stats');
+    await recordReachedMilestones(this.prisma, donation.campaignId);
   }
 
   // Synthesizes a Donation record directly from a webhook payload, mirroring
@@ -131,6 +134,8 @@ export class WebhookProcessor extends WorkerHost {
     });
     if (existing) return;
 
+    this.warnIfNotAccepting(campaign, reference, 'dedicated account transfer');
+
     const amountKobo = BigInt((data['amount'] as number) ?? 0);
     const authorization = data['authorization'] as Record<string, unknown> | undefined;
     const senderName = (authorization?.['sender_name'] as string) || 'Bank Transfer Donor';
@@ -153,6 +158,7 @@ export class WebhookProcessor extends WorkerHost {
 
     await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.del('platform:stats');
+    await recordReachedMilestones(this.prisma, campaign.id);
 
     await this.notifications.createNotification({
       userId: campaign.createdById,
@@ -192,6 +198,12 @@ export class WebhookProcessor extends WorkerHost {
       return;
     }
 
+    const campaign = await this.prisma.campaign.findUnique({
+      where: { id: recurringPlan.campaignId },
+      select: { id: true, status: true, endDate: true },
+    });
+    if (campaign) this.warnIfNotAccepting(campaign, reference, 'recurring subscription charge');
+
     await this.prisma.donation.create({
       data: {
         campaignId: recurringPlan.campaignId,
@@ -207,6 +219,22 @@ export class WebhookProcessor extends WorkerHost {
         recurringPlanId: recurringPlan.id,
       },
     });
+    await recordReachedMilestones(this.prisma, recurringPlan.campaignId);
+  }
+
+  // The money has already moved by the time the webhook arrives, so the donation is still
+  // recorded — but a charge on a campaign that isn't accepting donations means a donation
+  // account or subscription wasn't switched off, which an admin needs to follow up on.
+  private warnIfNotAccepting(
+    campaign: { id: string; status: CampaignStatus; endDate: Date | null },
+    reference: string,
+    source: string,
+  ): void {
+    if (isCampaignAcceptingDonations(campaign)) return;
+    this.logger.warn(
+      `Received ${source} ${reference} for campaign ${campaign.id} which is not accepting ` +
+        `donations (status ${campaign.status}) — recording it, but check its payment setup`,
+    );
   }
 
   private async handleTransferSuccess(data: Record<string, unknown>): Promise<void> {

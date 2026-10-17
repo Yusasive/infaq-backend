@@ -356,6 +356,9 @@ export class PaystackService {
     params: {
       settlementSchedule?: SubaccountSettlementSchedule;
       percentageCharge?: number;
+      // The account Paystack settles this subaccount's funds into — must be changed together.
+      bankCode?: string;
+      accountNumber?: string;
     },
   ): Promise<void> {
     await this.request('PUT', `/subaccount/${code}`, {
@@ -365,6 +368,8 @@ export class PaystackService {
       ...(params.percentageCharge !== undefined && {
         percentage_charge: params.percentageCharge,
       }),
+      ...(params.bankCode !== undefined && { settlement_bank: params.bankCode }),
+      ...(params.accountNumber !== undefined && { account_number: params.accountNumber }),
     });
   }
 

@@ -3,8 +3,9 @@ import { Logger, Injectable } from '@nestjs/common';
 import { Job, Queue } from 'bullmq';
 import { PrismaService } from '../../../common/services/prisma.service';
 import { QUEUE_NAMES } from '../queue.constants';
-import { CampaignStatus, ReviewAction } from '@prisma/client';
+import { CampaignStatus } from '@prisma/client';
 import { DlqJob } from './dlq.processor';
+import { CampaignVerificationService } from '../../campaign-verification/campaign-verification.service';
 
 export interface CampaignCompletionJob {
   scheduledAt: string;
@@ -17,6 +18,7 @@ export class CampaignCompletionProcessor extends WorkerHost {
 
   constructor(
     private readonly prisma: PrismaService,
+    private readonly verification: CampaignVerificationService,
     @InjectQueue(QUEUE_NAMES.DLQ) private readonly dlqQueue: Queue<DlqJob>,
   ) {
     super();
@@ -52,29 +54,32 @@ export class CampaignCompletionProcessor extends WorkerHost {
         endDate: { lt: now },
         deletedAt: null,
       },
+      select: { id: true, createdById: true },
     });
 
+    // Goes through transitionStatus (not a raw update) so completion gets the same side
+    // effects as any other move out of LIVE: the donation account is deactivated on Paystack,
+    // recurring subscriptions are paused, caches are cleared, and the owner is notified.
+    // The review log requires a User actor, so the owner is passed; the audit log records
+    // it as a system action. Each campaign is isolated so one failure doesn't block the rest.
     let completed = 0;
+    let failed = 0;
     for (const campaign of expiredCampaigns) {
-      await this.prisma.$transaction([
-        this.prisma.campaign.update({
-          where: { id: campaign.id },
-          data: { status: CampaignStatus.COMPLETED },
-        }),
-        this.prisma.campaignReviewLog.create({
-          data: {
-            campaignId: campaign.id,
-            actorId: campaign.createdById,
-            action: ReviewAction.COMPLETED,
-            fromStatus: CampaignStatus.LIVE,
-            toStatus: CampaignStatus.COMPLETED,
-            note: 'Automatically completed — end date reached',
-          },
-        }),
-      ]);
-      completed++;
+      try {
+        await this.verification.complete(
+          campaign.id,
+          campaign.createdById,
+          'Automatically completed — end date reached',
+        );
+        completed++;
+      } catch (err) {
+        failed++;
+        this.logger.error(
+          `Failed to auto-complete campaign ${campaign.id}: ${(err as Error).message}`,
+        );
+      }
     }
 
-    this.logger.log(`Completed ${completed} campaigns`);
+    this.logger.log(`Completed ${completed} campaigns (${failed} failed)`);
   }
 }

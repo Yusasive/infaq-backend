@@ -1,6 +1,7 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
+import { randomBytes } from 'crypto';
 
 @Injectable()
 export class RedisService implements OnModuleInit, OnModuleDestroy {
@@ -129,6 +130,38 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       this.logger.error(`Redis incr error for key ${key}:`, (err as Error).message);
       return 0;
+    }
+  }
+
+  // ── Short-lived mutual-exclusion lock ───────────────────────────────────────
+  // Returns a token when the lock was acquired, null when someone else holds it. Pass the
+  // token back to releaseLock so a caller whose lock already expired can't release a lock
+  // that has since been taken by another caller. Fails OPEN when Redis is unreachable —
+  // callers must keep a DB-level guard as the backstop, the lock only narrows the window.
+
+  async acquireLock(key: string, ttlSeconds: number): Promise<string | null> {
+    const token = randomBytes(16).toString('hex');
+    try {
+      const result = await this.client.set(key, token, 'EX', ttlSeconds, 'NX');
+      return result === 'OK' ? token : null;
+    } catch (err) {
+      this.logger.warn(
+        `Redis lock unavailable for ${key}, proceeding without it: ${(err as Error).message}`,
+      );
+      return token;
+    }
+  }
+
+  async releaseLock(key: string, token: string): Promise<void> {
+    try {
+      await this.client.eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        1,
+        key,
+        token,
+      );
+    } catch (err) {
+      this.logger.warn(`Redis lock release failed for ${key}: ${(err as Error).message}`);
     }
   }
 

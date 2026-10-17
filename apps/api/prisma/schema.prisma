@@ -421,21 +421,25 @@ model Donation {
 }
 
 model RecurringPlan {
-  id             String          @id @default(cuid())
-  donorId        String
-  campaignId     String
-  amountKobo     BigInt
-  currency       String          @default("NGN")
-  frequency      RecurringFreq
-  gatewayPlanId  String
-  status         RecurringStatus @default(ACTIVE)
-  nextChargeDate DateTime
-  createdAt      DateTime        @default(now())
+  id               String          @id @default(cuid())
+  donorId          String
+  campaignId       String
+  amountKobo       BigInt
+  currency         String          @default("NGN")
+  frequency        RecurringFreq
+  gatewayPlanId    String
+  status           RecurringStatus @default(ACTIVE)
+  // True when the plan was paused because its campaign stopped accepting donations (paused or
+  // completed), not by the donor — only these are resumed automatically when the campaign reopens.
+  pausedByCampaign Boolean         @default(false)
+  nextChargeDate   DateTime
+  createdAt        DateTime        @default(now())
 
   donor     User       @relation(fields: [donorId], references: [id])
   donations Donation[]
 
   @@index([donorId])
+  @@index([campaignId])
   @@index([status])
 }
 

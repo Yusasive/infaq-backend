@@ -11,6 +11,7 @@ import { DlqProcessor } from './processors/dlq.processor';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { CampaignVerificationModule } from '../campaign-verification/campaign-verification.module';
 import { QUEUE_NAMES } from './queue.constants';
 
 export { QUEUE_NAMES } from './queue.constants';
@@ -94,6 +95,7 @@ class SchedulerBootstrap implements OnApplicationBootstrap {
       { name: QUEUE_NAMES.DLQ, defaultJobOptions: { attempts: 1, removeOnFail: { count: 1000 } } },
     ),
     NotificationsModule,
+    CampaignVerificationModule,
   ],
   providers: [
     PrismaService,

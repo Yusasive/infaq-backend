@@ -65,8 +65,15 @@ export class BlogCommentsService {
       .map((t) => t.trim())
       .filter(Boolean);
     this.blocklist = [...DEFAULT_COMMENT_BLOCKLIST, ...extra];
-    this.newAccountLinkDays = Number(this.config.get('BLOG_NEW_ACCOUNT_LINK_DAYS', 7));
-    this.trustedThreshold = Number(this.config.get('BLOG_TRUSTED_COMMENTER_THRESHOLD', 3));
+    this.newAccountLinkDays = this.positiveIntSetting('BLOG_NEW_ACCOUNT_LINK_DAYS', 7);
+    this.trustedThreshold = this.positiveIntSetting('BLOG_TRUSTED_COMMENTER_THRESHOLD', 3);
+  }
+
+  // Empty or invalid values (e.g. a blank `KEY=` line) fall back to the default instead of
+  // becoming 0, which would silently disable the check.
+  private positiveIntSetting(key: string, fallback: number): number {
+    const value = Number(this.config.get<string>(key));
+    return Number.isInteger(value) && value > 0 ? value : fallback;
   }
 
   // ── Public: approved comments on a post ───────────────────────────────────

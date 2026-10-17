@@ -24,6 +24,7 @@ import {
   CreateWithdrawalDto,
   ApproveWithdrawalDto,
   RejectWithdrawalDto,
+  MarkWithdrawalDisbursedDto,
 } from './dto/withdrawal.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -89,12 +90,16 @@ export class WithdrawalsController {
   }
 
   @Patch(':id/approve')
-  @ApiOperation({ summary: 'Approve withdrawal and initiate Paystack transfer' })
+  @ApiOperation({
+    summary:
+      'Approve withdrawal. Legacy campaigns are paid by Paystack transfer; subaccount campaigns ' +
+      'stay APPROVED until a SUPER_ADMIN settles them and calls PATCH /withdrawals/:id/disburse',
+  })
   @ApiOkResponse({
     schema: {
       example: {
         success: true,
-        data: { id: 'cuid_example', status: 'APPROVED', transferRef: 'SA-ACCT_xxxxxxxxxxxx' },
+        data: { id: 'cuid_example', status: 'APPROVED', transferRef: 'TRF_xxxxxxxxxxxx' },
       },
     },
   })
@@ -105,6 +110,29 @@ export class WithdrawalsController {
     @ClientInfo() clientInfo: ClientInfo,
   ) {
     return this.withdrawalsService.approve(id, user.sub, user.role, dto, clientInfo);
+  }
+
+  @Patch(':id/disburse')
+  @Roles(UserRole.SUPER_ADMIN)
+  @ApiOperation({
+    summary:
+      'Confirm an approved subaccount withdrawal was settled manually in the Paystack dashboard',
+  })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { id: 'cuid_example', status: 'DISBURSED', transferRef: 'STL_xxxxxxxx' },
+      },
+    },
+  })
+  markDisbursed(
+    @Param('id') id: string,
+    @CurrentUser() user: JwtPayload,
+    @Body() dto: MarkWithdrawalDisbursedDto,
+    @ClientInfo() clientInfo: ClientInfo,
+  ) {
+    return this.withdrawalsService.markDisbursed(id, user.sub, dto, clientInfo);
   }
 
   @Patch(':id/reject')

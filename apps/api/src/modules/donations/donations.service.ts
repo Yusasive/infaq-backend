@@ -7,13 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  DonationStatus,
-  CampaignStatus,
-  RecurringFreq,
-  NotificationType,
-  AuditCategory,
-} from '@prisma/client';
+import { DonationStatus, RecurringFreq, NotificationType, AuditCategory } from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -34,6 +28,8 @@ import { UpsertNotificationPreferenceDto } from './dto/notification-preference.d
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { isCampaignAcceptingDonations } from '../../common/utils/campaign.util';
+import { recordReachedMilestones } from '../../common/utils/milestone.util';
 
 @Injectable()
 export class DonationsService {
@@ -57,12 +53,13 @@ export class DonationsService {
         id: true,
         title: true,
         status: true,
+        endDate: true,
         subaccountCode: true,
       },
     });
 
     if (!campaign) throw new NotFoundException('Campaign not found');
-    if (campaign.status !== CampaignStatus.LIVE) {
+    if (!isCampaignAcceptingDonations(campaign)) {
       throw new BadRequestException('Campaign is not currently accepting donations');
     }
 
@@ -216,9 +213,15 @@ export class DonationsService {
           data: { status: DonationStatus.SUCCESSFUL },
         });
 
-    // Invalidate campaign stats cache
-    await this.redis.del(`campaign:stats:${donation.campaignId}`);
+    // Invalidate campaign stats cache — keyed by SLUG (the GET /campaigns/:slug lookup key);
+    // deleting by campaign ID removed a key that never exists and left the page stale.
+    const cachedCampaign = await this.prisma.campaign.findUnique({
+      where: { id: donation.campaignId },
+      select: { slug: true },
+    });
+    if (cachedCampaign) await this.redis.del(`campaign:stats:${cachedCampaign.slug}`);
     await this.redis.delPattern(`campaign:list:*`);
+    await recordReachedMilestones(this.prisma, donation.campaignId);
     await this.redis.del('platform:stats');
     await this.redis.del('admin:dashboard:stats');
 
@@ -482,15 +485,27 @@ export class DonationsService {
     const plan = await this.prisma.recurringPlan.findFirst({ where: { id: planId, donorId } });
     if (!plan) throw new NotFoundException('Recurring plan not found');
 
+    // Any donor action takes the plan out of campaign control (pausedByCampaign), so it won't be
+    // auto-resumed when the campaign reopens.
     switch (action) {
       case 'pause':
-        await this.paystack.pauseSubscription(plan.gatewayPlanId);
+        // Already disabled on Paystack when the campaign paused it — just hand it to the donor.
+        if (!plan.pausedByCampaign) await this.paystack.pauseSubscription(plan.gatewayPlanId);
         return this.prisma.recurringPlan.update({
           where: { id: planId },
-          data: { status: 'PAUSED' },
+          data: { status: 'PAUSED', pausedByCampaign: false },
         });
 
       case 'resume': {
+        const campaign = await this.prisma.campaign.findFirst({
+          where: { id: plan.campaignId, deletedAt: null },
+          select: { status: true, endDate: true },
+        });
+        if (!campaign || !isCampaignAcceptingDonations(campaign)) {
+          throw new BadRequestException(
+            'This campaign is not currently accepting donations, so the plan cannot be resumed',
+          );
+        }
         // resumeSubscription may return a NEW subscription code if Paystack had
         // permanently cancelled the old one (common in test mode after disable).
         const activeCode = await this.paystack.resumeSubscription(plan.gatewayPlanId);
@@ -498,16 +513,17 @@ export class DonationsService {
           where: { id: planId },
           data: {
             status: 'ACTIVE',
+            pausedByCampaign: false,
             gatewayPlanId: activeCode,
           },
         });
       }
 
       case 'cancel':
-        await this.paystack.cancelSubscription(plan.gatewayPlanId);
+        if (plan.status === 'ACTIVE') await this.paystack.cancelSubscription(plan.gatewayPlanId);
         return this.prisma.recurringPlan.update({
           where: { id: planId },
-          data: { status: 'CANCELLED' },
+          data: { status: 'CANCELLED', pausedByCampaign: false },
         });
     }
   }

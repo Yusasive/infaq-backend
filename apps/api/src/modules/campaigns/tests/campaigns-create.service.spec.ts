@@ -9,6 +9,7 @@ import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PaystackService } from '../../payments/paystack.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
+import { CampaignVerificationService } from '../../campaign-verification/campaign-verification.service';
 
 const USER_ID = 'user_123';
 
@@ -48,6 +49,7 @@ describe('CampaignsService.create — abuse-investigation audit trail', () => {
       mockDeep<ConfigService>(),
       mockDeep<PaystackService>(),
       auditLogs,
+      mockDeep<CampaignVerificationService>(),
     );
   });
 
@@ -103,6 +105,7 @@ describe('CampaignsService.create — optional campaigner phone', () => {
       mockDeep<ConfigService>(),
       mockDeep<PaystackService>(),
       mockDeep<AuditLogsService>(),
+      mockDeep<CampaignVerificationService>(),
     );
   });
 

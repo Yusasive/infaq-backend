@@ -1,0 +1,82 @@
+name: Repair campaign payment state
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: 'Which environment to run against'
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+        default: staging
+      dry_run:
+        description: 'Preview only — no changes in Paystack or the database'
+        required: true
+        type: boolean
+        default: true
+
+jobs:
+  repair:
+    name: Run payment-state repair (one-off ECS task)
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Run repair task
+        run: |
+          NET_CONFIG=$(aws ecs describe-services \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --services ${{ secrets.ECS_SERVICE }} \
+            --query "services[0].networkConfiguration" \
+            --output json)
+
+          TASK_DEF_ARN=$(aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query "taskDefinition.taskDefinitionArn" \
+            --output text)
+
+          CONTAINER_NAME=$(aws ecs describe-task-definition \
+            --task-definition ${{ secrets.ECS_TASK_DEFINITION }} \
+            --query "taskDefinition.containerDefinitions[0].name" \
+            --output text)
+
+          # The script is a dry run unless --apply is passed.
+          COMMAND='["node","dist/prisma/repair-campaign-payment-state.js"]'
+          if [ "${{ inputs.dry_run }}" = "false" ]; then
+            COMMAND='["node","dist/prisma/repair-campaign-payment-state.js","--apply"]'
+          fi
+
+          TASK_ARN=$(aws ecs run-task \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --task-definition "$TASK_DEF_ARN" \
+            --launch-type FARGATE \
+            --network-configuration "$NET_CONFIG" \
+            --overrides "{\"containerOverrides\":[{\"name\":\"$CONTAINER_NAME\",\"command\":$COMMAND}]}" \
+            --query "tasks[0].taskArn" \
+            --output text)
+
+          echo "Repair task ARN: $TASK_ARN"
+
+          aws ecs wait tasks-stopped \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --tasks "$TASK_ARN"
+
+          EXIT_CODE=$(aws ecs describe-tasks \
+            --cluster ${{ secrets.ECS_CLUSTER }} \
+            --tasks "$TASK_ARN" \
+            --query "tasks[0].containers[0].exitCode" \
+            --output text)
+
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Repair task failed with exit code $EXIT_CODE — check CloudWatch logs for this task."
+            exit 1
+          fi
+          echo "Repair task completed successfully. Check CloudWatch logs for the per-item output."

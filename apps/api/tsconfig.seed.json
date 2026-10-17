@@ -6,6 +6,10 @@
       "@infaq/types": ["../../packages/types/src"]
     }
   },
-  "include": ["prisma/seed.ts", "prisma/backfill-short-slugs.ts"],
+  "include": [
+    "prisma/seed.ts",
+    "prisma/backfill-short-slugs.ts",
+    "prisma/repair-campaign-payment-state.ts"
+  ],
   "exclude": ["node_modules", "dist"]
 }
