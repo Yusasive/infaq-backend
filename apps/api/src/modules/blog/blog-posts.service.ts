@@ -490,7 +490,9 @@ export class BlogPostsService {
 
   private previewSecret(): string {
     const secret =
-      this.config.get<string>('BLOG_PREVIEW_SECRET') ??
+      // `||`, not `??`: an empty `BLOG_PREVIEW_SECRET=` line must fall back too, or links
+      // would be signed with a publicly known key.
+      this.config.get<string>('BLOG_PREVIEW_SECRET') ||
       this.config.getOrThrow<string>('JWT_SECRET');
     // Domain-separate from JWT signing when falling back to the shared secret.
     return `blog-preview:${secret}`;

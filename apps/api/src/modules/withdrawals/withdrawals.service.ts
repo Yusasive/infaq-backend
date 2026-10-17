@@ -6,7 +6,13 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { WithdrawalStatus, CampaignStatus, NotificationType, PaymentGateway } from '@prisma/client';
+import {
+  WithdrawalStatus,
+  CampaignStatus,
+  NotificationType,
+  PaymentGateway,
+  Prisma,
+} from '@prisma/client';
 import { createId } from '@paralleldrive/cuid2';
 
 import { PrismaService } from '../../common/services/prisma.service';
@@ -22,11 +28,20 @@ import {
   CreateWithdrawalDto,
   ApproveWithdrawalDto,
   RejectWithdrawalDto,
+  MarkWithdrawalDisbursedDto,
 } from './dto/withdrawal.dto';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { AuditCategory } from '@prisma/client';
+
+// Withdrawals that count against a campaign's balance and the owner's monthly limit.
+const COMMITTED_WITHDRAWAL_STATUSES: WithdrawalStatus[] = [
+  WithdrawalStatus.PENDING,
+  WithdrawalStatus.PROCESSING,
+  WithdrawalStatus.APPROVED,
+  WithdrawalStatus.DISBURSED,
+];
 
 @Injectable()
 export class WithdrawalsService {
@@ -68,47 +83,44 @@ export class WithdrawalsService {
       );
     }
 
-    const startOfMonth = new Date();
-    startOfMonth.setDate(1);
-    startOfMonth.setHours(0, 0, 0, 0);
-
-    const monthlyTotal = await this.prisma.withdrawal.aggregate({
-      where: {
-        campaign: { createdById: campaign.createdById },
-        status: {
-          in: [
-            WithdrawalStatus.PENDING,
-            WithdrawalStatus.PROCESSING,
-            WithdrawalStatus.APPROVED,
-            WithdrawalStatus.DISBURSED,
-          ],
-        },
-        createdAt: { gte: startOfMonth },
-      },
-      _sum: { amountKobo: true },
-    });
-    const alreadyWithdrawn = monthlyTotal._sum.amountKobo ?? 0n;
-    const requestedKobo = BigInt(dto.amountKobo);
-
-    if (alreadyWithdrawn + requestedKobo > monthlyLimit) {
-      throw new ForbiddenException(
-        `Monthly withdrawal limit for this campaign owner's tier: ₦${formatKoboToNaira(monthlyLimit)}. ` +
-          `Already withdrawn this month: ₦${formatKoboToNaira(alreadyWithdrawn)}. ` +
-          `Remaining: ₦${formatKoboToNaira(monthlyLimit - alreadyWithdrawn)}.`,
-      );
-    }
-
-    // Check available balance (total raised - total disbursed/approved withdrawals)
-    const available = await this.getAvailableBalance(dto.campaignId);
     const amountKobo = BigInt(dto.amountKobo);
 
-    if (amountKobo > available) {
-      throw new BadRequestException(
-        `Insufficient balance. Available: ₦${formatKoboToNaira(available)}, Requested: ₦${formatKoboToNaira(amountKobo)}`,
-      );
-    }
-
+    // The limit and balance checks and the insert run in one transaction holding an advisory
+    // lock on the campaign OWNER (the monthly limit spans all their campaigns). Without it, two
+    // concurrent requests both read the same balance, both pass, and together over-withdraw.
     const withdrawal = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`withdrawal:${campaign.createdById}`}))`;
+
+      const startOfMonth = new Date();
+      startOfMonth.setDate(1);
+      startOfMonth.setHours(0, 0, 0, 0);
+
+      const monthlyTotal = await tx.withdrawal.aggregate({
+        where: {
+          campaign: { createdById: campaign.createdById },
+          status: { in: COMMITTED_WITHDRAWAL_STATUSES },
+          createdAt: { gte: startOfMonth },
+        },
+        _sum: { amountKobo: true },
+      });
+      const alreadyWithdrawn = monthlyTotal._sum.amountKobo ?? 0n;
+
+      if (alreadyWithdrawn + amountKobo > monthlyLimit) {
+        throw new ForbiddenException(
+          `Monthly withdrawal limit for this campaign owner's tier: ₦${formatKoboToNaira(monthlyLimit)}. ` +
+            `Already withdrawn this month: ₦${formatKoboToNaira(alreadyWithdrawn)}. ` +
+            `Remaining: ₦${formatKoboToNaira(monthlyLimit - alreadyWithdrawn)}.`,
+        );
+      }
+
+      // Available balance = total raised - committed withdrawals
+      const available = await this.getAvailableBalance(dto.campaignId, tx);
+      if (amountKobo > available) {
+        throw new BadRequestException(
+          `Insufficient balance. Available: ₦${formatKoboToNaira(available)}, Requested: ₦${formatKoboToNaira(amountKobo)}`,
+        );
+      }
+
       const w = await tx.withdrawal.create({
         data: {
           campaignId: dto.campaignId,
@@ -242,22 +254,18 @@ export class WithdrawalsService {
       );
     }
 
-    let transferRef: string;
+    // Subaccount campaigns: funds are held in the campaign's Paystack subaccount on a MANUAL
+    // settlement schedule and can only be paid out by settling that subaccount. Approval used
+    // to flip the schedule to 'auto' and never flip it back — after the first withdrawal every
+    // later donation auto-settled to the campaigner, bypassing withdrawal approval and KYC
+    // limits, and Paystack paid out the whole balance rather than the approved amount. Paystack
+    // offers no API to settle a specific amount, so approval now only records the decision;
+    // a SUPER_ADMIN settles in the Paystack dashboard and confirms it via markDisbursed().
+    const requiresManualSettlement = Boolean(withdrawal.campaign.subaccountCode);
+    let transferRef: string | null = null;
 
     try {
-      if (withdrawal.campaign.subaccountCode) {
-        // Subaccount model: trigger settlement by switching the subaccount from manual
-        // to auto settlement schedule. Paystack will disburse the accumulated balance
-        // to the campaign's registered bank account on the next settlement cycle (T+1).
-        await this.paystack.updateSubaccount(withdrawal.campaign.subaccountCode, {
-          settlementSchedule: 'auto',
-        });
-        transferRef = `SA-${withdrawal.campaign.subaccountCode}`;
-        this.logger.log(
-          `Settlement triggered for campaign ${withdrawal.campaign.id} ` +
-            `via subaccount ${withdrawal.campaign.subaccountCode}`,
-        );
-      } else {
+      if (!requiresManualSettlement) {
         // Legacy model: transfer directly from main Paystack balance.
         // Used for campaigns approved before subaccounts were introduced.
         const accountNumber = decrypt(
@@ -319,7 +327,9 @@ export class WithdrawalsService {
           action: 'APPROVED',
           previousStatus: WithdrawalStatus.PENDING,
           newStatus: WithdrawalStatus.APPROVED,
-          notes: dto.notes,
+          notes: requiresManualSettlement
+            ? [dto.notes, 'Awaiting manual subaccount settlement'].filter(Boolean).join(' — ')
+            : dto.notes,
         },
       });
 
@@ -332,7 +342,12 @@ export class WithdrawalsService {
           targetType: 'Withdrawal',
           targetId: withdrawalId,
           description: `Approved withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}"`,
-          metadata: { amountKobo: withdrawal.amountKobo.toString(), transferRef, notes: dto.notes },
+          metadata: {
+            amountKobo: withdrawal.amountKobo.toString(),
+            transferRef,
+            requiresManualSettlement,
+            notes: dto.notes,
+          },
           ...clientInfo,
         },
         tx,
@@ -347,6 +362,84 @@ export class WithdrawalsService {
       type: NotificationType.WITHDRAWAL_APPROVED,
       title: 'Withdrawal approved',
       body: `Your withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}" has been approved.`,
+      metadata: { withdrawalId, campaignId: withdrawal.campaignId },
+    });
+
+    return updated;
+  }
+
+  // ── Confirm a manual (subaccount) settlement ──────────────────────────────
+  // Closes the loop for subaccount withdrawals, which have no Paystack transfer webhook to
+  // mark them DISBURSED. Called by a SUPER_ADMIN after settling the subaccount in Paystack,
+  // with that settlement's reference so the ledger can be matched to the bank statement.
+
+  async markDisbursed(
+    withdrawalId: string,
+    actorId: string,
+    dto: MarkWithdrawalDisbursedDto,
+    clientInfo?: ClientInfo,
+  ) {
+    const withdrawal = await this.prisma.withdrawal.findUnique({
+      where: { id: withdrawalId },
+      include: { campaign: { select: { id: true, title: true, createdById: true } } },
+    });
+    if (!withdrawal) throw new NotFoundException('Withdrawal not found');
+    if (withdrawal.status !== WithdrawalStatus.APPROVED || withdrawal.transferRef) {
+      throw new BadRequestException(
+        'Only approved withdrawals awaiting manual settlement can be marked as disbursed',
+      );
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.withdrawal.updateMany({
+        where: { id: withdrawalId, status: WithdrawalStatus.APPROVED, transferRef: null },
+        data: {
+          status: WithdrawalStatus.DISBURSED,
+          disbursedAt: new Date(),
+          transferRef: dto.settlementReference,
+        },
+      });
+      if (claim.count === 0) {
+        throw new BadRequestException('This withdrawal is no longer awaiting settlement.');
+      }
+
+      await tx.withdrawalAuditLog.create({
+        data: {
+          withdrawalId,
+          actorId,
+          action: 'DISBURSED',
+          previousStatus: WithdrawalStatus.APPROVED,
+          newStatus: WithdrawalStatus.DISBURSED,
+          notes: dto.notes,
+        },
+      });
+
+      await this.auditLogs.log(
+        {
+          actorId,
+          category: AuditCategory.WITHDRAWAL,
+          action: AUDIT_ACTIONS.WITHDRAWAL_DISBURSED,
+          targetType: 'Withdrawal',
+          targetId: withdrawalId,
+          description: `Confirmed manual settlement of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}" (ref ${dto.settlementReference})`,
+          metadata: {
+            amountKobo: withdrawal.amountKobo.toString(),
+            settlementReference: dto.settlementReference,
+            notes: dto.notes,
+          },
+          ...clientInfo,
+        },
+        tx,
+      );
+
+      return tx.withdrawal.findUniqueOrThrow({ where: { id: withdrawalId } });
+    });
+
+    await this.notifications.createNotification({
+      userId: withdrawal.campaign.createdById,
+      type: NotificationType.WITHDRAWAL_APPROVED,
+      title: 'Withdrawal paid out',
+      body: `Your withdrawal of ${formatKoboToNaira(withdrawal.amountKobo)} for campaign "${withdrawal.campaign.title}" has been paid out to your campaign bank account.`,
       metadata: { withdrawalId, campaignId: withdrawal.campaignId },
     });
 
@@ -466,26 +559,19 @@ export class WithdrawalsService {
 
   // ── Available balance ─────────────────────────────────────────────────────
 
-  private async getAvailableBalance(campaignId: string): Promise<bigint> {
-    const [raised, disbursed] = await this.prisma.$transaction([
+  private async getAvailableBalance(
+    campaignId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<bigint> {
+    const [raised, disbursed] = await Promise.all([
       // Manual admin adjustments (PaymentGateway.MANUAL) are excluded — they don't represent
       // real money in Infaq's Paystack account, so they can't be withdrawn.
-      this.prisma.donation.aggregate({
+      tx.donation.aggregate({
         where: { campaignId, status: 'SUCCESSFUL', paymentGateway: PaymentGateway.PAYSTACK },
         _sum: { netAmountKobo: true },
       }),
-      this.prisma.withdrawal.aggregate({
-        where: {
-          campaignId,
-          status: {
-            in: [
-              WithdrawalStatus.PENDING,
-              WithdrawalStatus.PROCESSING,
-              WithdrawalStatus.APPROVED,
-              WithdrawalStatus.DISBURSED,
-            ],
-          },
-        },
+      tx.withdrawal.aggregate({
+        where: { campaignId, status: { in: COMMITTED_WITHDRAWAL_STATUSES } },
         _sum: { amountKobo: true },
       }),
     ]);

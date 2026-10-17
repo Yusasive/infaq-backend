@@ -69,6 +69,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "SENTRY_DSN",              valueFrom = "${aws_secretsmanager_secret.app.arn}:SENTRY_DSN::" },
       { name = "APP_URL",                 valueFrom = "${aws_secretsmanager_secret.app.arn}:APP_URL::" },
       { name = "API_URL",                 valueFrom = "${aws_secretsmanager_secret.app.arn}:API_URL::" },
+      { name = "BLOG_PREVIEW_SECRET",     valueFrom = "${aws_secretsmanager_secret.app.arn}:BLOG_PREVIEW_SECRET::" },
     ]
 
     logConfiguration = {

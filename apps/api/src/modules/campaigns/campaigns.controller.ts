@@ -247,8 +247,9 @@ export class CampaignsController {
     @Param('id') id: string,
     @CurrentUser() user: JwtPayload,
     @Body() dto: AddBankDetailDto,
+    @ClientInfo() clientInfo: ClientInfo,
   ) {
-    return this.campaignsService.upsertBankDetails(id, user.sub, dto);
+    return this.campaignsService.upsertBankDetails(id, user.sub, dto, clientInfo);
   }
 
   @Post('campaigns/:id/documents')

@@ -31,6 +31,8 @@ type TransitionKey = `${CampaignStatus}->${CampaignStatus}`;
 const PERMITTED_TRANSITIONS: Set<TransitionKey> = new Set([
   'DRAFT->PENDING_REVIEW',
   'PENDING_REVIEW->UNDER_REVIEW',
+  // Taking over a review whose claim went stale (see checkConcurrentReview).
+  'UNDER_REVIEW->UNDER_REVIEW',
   'UNDER_REVIEW->LIVE',
   'DRAFT->LIVE',
   'UNDER_REVIEW->REJECTED',
@@ -38,6 +40,8 @@ const PERMITTED_TRANSITIONS: Set<TransitionKey> = new Set([
   'LIVE->PAUSED',
   'PAUSED->LIVE',
   'LIVE->COMPLETED',
+  // Reopen after the end date passed — e.g. an admin extended the deadline.
+  'COMPLETED->LIVE',
   'DRAFT->ARCHIVED',
   'PENDING_REVIEW->ARCHIVED',
   'UNDER_REVIEW->ARCHIVED',
@@ -51,7 +55,27 @@ interface TransitionOptions {
   rejectionReason?: string;
   note?: string;
   adminId?: string;
+  // Automated transition (e.g. the daily completion job) — no human actor. The review log
+  // still needs a User FK so the caller passes the campaign owner as actorId, but the audit
+  // log records no actor so the owner isn't credited with an action they didn't take.
+  system?: boolean;
 }
+
+// A review claimed by one admin blocks other admins from deciding it, but only for this long —
+// after that the claim is considered abandoned (reviewer away, account deactivated) and any
+// admin can take over, so a campaign can't be stuck in review indefinitely.
+const REVIEW_CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
+
+// Upper bound on how long one transition (including its Paystack calls) holds the lock.
+const TRANSITION_LOCK_TTL_SECONDS = 120;
+
+// Statuses in which a campaign does not accept donations, so its donation account and any
+// recurring subscriptions to it have to be switched off.
+const NON_ACCEPTING_STATUSES: CampaignStatus[] = [
+  CampaignStatus.PAUSED,
+  CampaignStatus.COMPLETED,
+  CampaignStatus.ARCHIVED,
+];
 
 interface DonationAccountResult {
   accountId: string;
@@ -85,13 +109,42 @@ export class CampaignVerificationService {
     targetStatus: CampaignStatus,
     options: TransitionOptions = {},
   ): Promise<Campaign> {
+    // Serialises transitions per campaign. Without it, two concurrent approvals/resumes
+    // (double-click, two admins) both pass the status check and both provision a Paystack
+    // donation account; the second DB write overwrites the first account's customer code
+    // while that account stays live, so transfers into it no longer match any campaign.
+    // The conditional update below is the DB-level backstop if Redis is unavailable.
+    const lockKey = `campaign:transition:${campaignId}`;
+    const lockToken = await this.redis.acquireLock(lockKey, TRANSITION_LOCK_TTL_SECONDS);
+    if (!lockToken) {
+      throw new ConflictException(
+        'Another status change for this campaign is in progress — try again shortly',
+      );
+    }
+    try {
+      return await this.performTransition(campaignId, actorId, targetStatus, options);
+    } finally {
+      await this.redis.releaseLock(lockKey, lockToken);
+    }
+  }
+
+  private async performTransition(
+    campaignId: string,
+    actorId: string,
+    targetStatus: CampaignStatus,
+    options: TransitionOptions,
+  ): Promise<Campaign> {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, deletedAt: null },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    if (targetStatus === CampaignStatus.UNDER_REVIEW) {
-      await this.checkConcurrentReview(campaign, actorId);
+    if (
+      targetStatus === CampaignStatus.UNDER_REVIEW ||
+      targetStatus === CampaignStatus.LIVE ||
+      targetStatus === CampaignStatus.REJECTED
+    ) {
+      this.checkConcurrentReview(campaign, actorId);
     }
 
     const transitionKey: TransitionKey = `${campaign.status}->${targetStatus}`;
@@ -99,9 +152,38 @@ export class CampaignVerificationService {
       throw new BadRequestException(`Invalid transition: ${campaign.status} → ${targetStatus}`);
     }
 
+    // DRAFT → LIVE skips review and the submission checks entirely, so it's reserved for
+    // campaigns admins created themselves (POST /admin/campaigns/:id/publish). A campaigner's
+    // draft must go through submit → review like everyone else's.
+    if (
+      campaign.status === CampaignStatus.DRAFT &&
+      targetStatus === CampaignStatus.LIVE &&
+      campaign.source !== 'ADMIN'
+    ) {
+      throw new BadRequestException(
+        'Campaigner drafts must be submitted and reviewed before going live',
+      );
+    }
+
     if (targetStatus === CampaignStatus.REJECTED && !options.rejectionReason) {
       throw new BadRequestException('rejectionReason is required for rejection');
     }
+
+    // Going LIVE with an end date already in the past would just get the campaign
+    // auto-completed again by the next daily completion run, so it never really reopens.
+    if (
+      targetStatus === CampaignStatus.LIVE &&
+      campaign.endDate &&
+      campaign.endDate.getTime() <= Date.now()
+    ) {
+      throw new BadRequestException(
+        'Campaign end date has passed — extend the end date before making it live',
+      );
+    }
+
+    const reopening =
+      targetStatus === CampaignStatus.LIVE &&
+      (campaign.status === CampaignStatus.PAUSED || campaign.status === CampaignStatus.COMPLETED);
 
     // Provision Paystack subaccount the first time a campaign goes LIVE.
     // This happens outside the Prisma transaction because it is an external API call.
@@ -115,17 +197,29 @@ export class CampaignVerificationService {
     // Provision a persistent Paystack Dedicated Virtual Account the first time a campaign
     // goes LIVE, same rationale as the subaccount above — external API call outside the
     // Prisma transaction, guarded by !campaign.donationAccountNumber so it retries cleanly
-    // on the next approval attempt if the DB transaction below fails. A campaign resuming
-    // from PAUSED also needs a fresh account, since its old one was deactivated below.
+    // on the next approval attempt if the DB transaction below fails. A campaign reopening
+    // from PAUSED/COMPLETED also needs a fresh account, since its old one was deactivated below.
     let donationAccount: DonationAccountResult | undefined;
-    if (
-      targetStatus === CampaignStatus.LIVE &&
-      (!campaign.donationAccountNumber || campaign.status === CampaignStatus.PAUSED)
-    ) {
+    if (targetStatus === CampaignStatus.LIVE && (!campaign.donationAccountNumber || reopening)) {
       donationAccount = await this.provisionDonationAccount(
         campaign,
         subaccountCode ?? campaign.subaccountCode ?? undefined,
       );
+
+      // Campaigns auto-completed before the completion job went through transitionStatus
+      // never had their account deactivated. Once the new account replaces its customer
+      // code, transfers to the old one would no longer match the campaign in the webhook,
+      // so make sure it's switched off. Already-deactivated accounts just error here.
+      if (campaign.status === CampaignStatus.COMPLETED && campaign.donationAccountId) {
+        try {
+          await this.paystack.deactivateDedicatedAccount(campaign.donationAccountId);
+        } catch (err) {
+          this.logger.warn(
+            `Could not deactivate previous donation account ${campaign.donationAccountId} for ` +
+              `reopened campaign ${campaignId} (likely already inactive): ${(err as Error).message}`,
+          );
+        }
+      }
     }
 
     // Deactivate the Paystack Dedicated Virtual Account whenever a campaign stops
@@ -133,13 +227,8 @@ export class CampaignVerificationService {
     // account that keeps forwarding transfers regardless of what the app displays, so it
     // must be unassigned on Paystack's side too. Existing donationAccount* fields are left
     // in the DB so any donation already in flight can still be reconciled; a fresh account
-    // is provisioned automatically above if the campaign is later resumed from PAUSED.
-    if (
-      (targetStatus === CampaignStatus.PAUSED ||
-        targetStatus === CampaignStatus.COMPLETED ||
-        targetStatus === CampaignStatus.ARCHIVED) &&
-      campaign.donationAccountId
-    ) {
+    // is provisioned automatically above if the campaign is later reopened.
+    if (NON_ACCEPTING_STATUSES.includes(targetStatus) && campaign.donationAccountId) {
       try {
         await this.paystack.deactivateDedicatedAccount(campaign.donationAccountId);
       } catch (err) {
@@ -159,42 +248,140 @@ export class CampaignVerificationService {
       donationAccount,
     );
 
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.campaign.update({ where: { id: campaignId }, data: campaignUpdate }),
-      this.prisma.campaignReviewLog.create({
-        data: {
-          campaignId,
-          actorId,
-          action: reviewAction,
-          fromStatus: campaign.status,
-          toStatus: targetStatus,
-          note: options.note,
-          rejectionReason: options.rejectionReason,
-        },
-      }),
-      this.prisma.auditLog.create({
-        data: this.auditLogs.buildData({
-          actorId,
-          category: AuditCategory.CAMPAIGN,
-          action: AUDIT_ACTIONS.CAMPAIGN_STATUS_CHANGED,
-          targetType: 'Campaign',
-          targetId: campaignId,
-          description: `Campaign "${campaign.title}" moved from ${campaign.status} to ${targetStatus}`,
-          metadata: {
+    // buildCampaignUpdate can redirect a rejection to ARCHIVED (resubmission cap reached), so
+    // log the status the row actually ends up in, not the one that was requested.
+    const finalStatus = (campaignUpdate.status as CampaignStatus | undefined) ?? targetStatus;
+
+    let updated: Campaign;
+    try {
+      [updated] = await this.prisma.$transaction([
+        // Conditional on the status read above: if a concurrent request changed it in the
+        // meantime this matches no row, Prisma throws P2025, and the whole batch rolls back.
+        this.prisma.campaign.update({
+          where: { id: campaignId, status: campaign.status },
+          data: campaignUpdate,
+        }),
+        this.prisma.campaignReviewLog.create({
+          data: {
+            campaignId,
+            actorId,
+            action: reviewAction,
             fromStatus: campaign.status,
-            toStatus: targetStatus,
-            reviewAction,
+            toStatus: finalStatus,
             note: options.note,
             rejectionReason: options.rejectionReason,
           },
         }),
-      }),
-    ]);
+        this.prisma.auditLog.create({
+          data: this.auditLogs.buildData({
+            actorId: options.system ? undefined : actorId,
+            category: AuditCategory.CAMPAIGN,
+            action: AUDIT_ACTIONS.CAMPAIGN_STATUS_CHANGED,
+            targetType: 'Campaign',
+            targetId: campaignId,
+            description: `${options.system ? '[System] ' : ''}Campaign "${campaign.title}" moved from ${campaign.status} to ${finalStatus}`,
+            metadata: {
+              fromStatus: campaign.status,
+              toStatus: finalStatus,
+              requestedStatus: targetStatus,
+              reviewAction,
+              note: options.note,
+              rejectionReason: options.rejectionReason,
+              system: options.system ?? false,
+            },
+          }),
+        }),
+      ]);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025') {
+        throw new ConflictException(
+          'Campaign status changed while this request was being processed — refresh and try again',
+        );
+      }
+      throw err;
+    }
+
+    // Recurring subscriptions are charged by Paystack on its own schedule, independent of
+    // the campaign's status — they have to follow the campaign explicitly. Runs after the DB
+    // commit so a failed transition never leaves donors' subscriptions paused.
+    if (updated.status === CampaignStatus.ARCHIVED) {
+      await this.cancelRecurringPlans(campaignId);
+    } else if (NON_ACCEPTING_STATUSES.includes(updated.status)) {
+      await this.suspendRecurringPlans(campaignId);
+    } else if (reopening) {
+      await this.restoreRecurringPlans(campaignId);
+    }
 
     await this.invalidateCaches(campaignId, campaign.slug);
     await this.sendTransitionNotification(campaign, updated, actorId, options);
 
     return updated;
+  }
+
+  // ── Recurring plans follow the campaign's status ──────────────────────────
+  // Each plan is handled independently and failures are logged rather than thrown — the
+  // status change has already committed, and one bad subscription shouldn't block the rest.
+
+  private async suspendRecurringPlans(campaignId: string): Promise<void> {
+    const plans = await this.prisma.recurringPlan.findMany({
+      where: { campaignId, status: 'ACTIVE' },
+    });
+    for (const plan of plans) {
+      try {
+        await this.paystack.pauseSubscription(plan.gatewayPlanId);
+        await this.prisma.recurringPlan.update({
+          where: { id: plan.id },
+          data: { status: 'PAUSED', pausedByCampaign: true },
+        });
+      } catch (err) {
+        this.logger.error(
+          `Failed to pause recurring plan ${plan.id} for campaign ${campaignId}: ${(err as Error).message}`,
+        );
+      }
+    }
+  }
+
+  // Only resumes plans this service paused — a plan the donor paused themselves stays paused.
+  private async restoreRecurringPlans(campaignId: string): Promise<void> {
+    const plans = await this.prisma.recurringPlan.findMany({
+      where: { campaignId, status: 'PAUSED', pausedByCampaign: true },
+    });
+    for (const plan of plans) {
+      try {
+        const activeCode = await this.paystack.resumeSubscription(plan.gatewayPlanId);
+        await this.prisma.recurringPlan.update({
+          where: { id: plan.id },
+          data: { status: 'ACTIVE', pausedByCampaign: false, gatewayPlanId: activeCode },
+        });
+      } catch (err) {
+        this.logger.error(
+          `Failed to resume recurring plan ${plan.id} for campaign ${campaignId}: ${(err as Error).message}`,
+        );
+      }
+    }
+  }
+
+  private async cancelRecurringPlans(campaignId: string): Promise<void> {
+    const plans = await this.prisma.recurringPlan.findMany({
+      where: {
+        campaignId,
+        OR: [{ status: 'ACTIVE' }, { status: 'PAUSED', pausedByCampaign: true }],
+      },
+    });
+    for (const plan of plans) {
+      try {
+        // Campaign-paused plans are already disabled on Paystack's side.
+        if (plan.status === 'ACTIVE') await this.paystack.cancelSubscription(plan.gatewayPlanId);
+        await this.prisma.recurringPlan.update({
+          where: { id: plan.id },
+          data: { status: 'CANCELLED', pausedByCampaign: false },
+        });
+      } catch (err) {
+        this.logger.error(
+          `Failed to cancel recurring plan ${plan.id} for campaign ${campaignId}: ${(err as Error).message}`,
+        );
+      }
+    }
   }
 
   // ── Admin review queue ────────────────────────────────────────────────────
@@ -265,8 +452,16 @@ export class CampaignVerificationService {
     return this.transitionStatus(campaignId, actorId, CampaignStatus.PAUSED, { note });
   }
 
+  // Works from PAUSED, and from COMPLETED once the end date has been extended.
   async resume(campaignId: string, actorId: string, note?: string): Promise<Campaign> {
     return this.transitionStatus(campaignId, actorId, CampaignStatus.LIVE, { note });
+  }
+
+  async complete(campaignId: string, actorId: string, note?: string): Promise<Campaign> {
+    return this.transitionStatus(campaignId, actorId, CampaignStatus.COMPLETED, {
+      note,
+      system: true,
+    });
   }
 
   async archive(campaignId: string, adminId: string, note?: string): Promise<Campaign> {
@@ -545,12 +740,19 @@ export class CampaignVerificationService {
 
   // ── Private helpers ───────────────────────────────────────────────────────
 
-  private async checkConcurrentReview(campaign: Campaign, adminId: string): Promise<void> {
+  // A campaign under review belongs to the admin who started the review — another admin
+  // can't restart, approve or reject it until the claim goes stale (REVIEW_CLAIM_TTL_MS).
+  private checkConcurrentReview(campaign: Campaign, adminId: string): void {
     if (
-      campaign.status === CampaignStatus.UNDER_REVIEW &&
-      campaign.reviewedById &&
-      campaign.reviewedById !== adminId
+      campaign.status !== CampaignStatus.UNDER_REVIEW ||
+      !campaign.reviewedById ||
+      campaign.reviewedById === adminId
     ) {
+      return;
+    }
+    // No timestamp (shouldn't happen — it's set on every claim): treat as a fresh claim.
+    const claimedAt = campaign.reviewStartedAt?.getTime() ?? Date.now();
+    if (Date.now() - claimedAt < REVIEW_CLAIM_TTL_MS) {
       throw new ConflictException('This campaign is already being reviewed by another admin');
     }
   }
@@ -693,7 +895,13 @@ export class CampaignVerificationService {
   }
 
   private resolveReviewAction(from: CampaignStatus, to: CampaignStatus): ReviewAction {
-    if (to === CampaignStatus.LIVE && from === CampaignStatus.PAUSED) return ReviewAction.RESUMED;
+    if (
+      to === CampaignStatus.LIVE &&
+      (from === CampaignStatus.PAUSED || from === CampaignStatus.COMPLETED)
+    ) {
+      return ReviewAction.RESUMED;
+    }
+    if (to === CampaignStatus.COMPLETED) return ReviewAction.COMPLETED;
     if (to === CampaignStatus.LIVE) return ReviewAction.APPROVED;
     if (to === CampaignStatus.REJECTED) return ReviewAction.REJECTED;
     if (to === CampaignStatus.UNDER_REVIEW) return ReviewAction.STARTED;
@@ -718,15 +926,17 @@ export class CampaignVerificationService {
     actorId: string,
     options: TransitionOptions,
   ): Promise<void> {
-    if (!original.submittedById) return;
-
-    const campaigner = await this.prisma.user.findUnique({ where: { id: original.submittedById } });
+    // Admin-created campaigns are never "submitted", so fall back to the creator.
+    const campaignerId = original.submittedById ?? original.createdById;
+    const campaigner = await this.prisma.user.findUnique({ where: { id: campaignerId } });
     if (!campaigner) return;
 
     const campaignUrl = `${this.config.get('APP_URL')}/campaigns/${original.slug}`;
 
     switch (updated.status) {
       case CampaignStatus.UNDER_REVIEW:
+        // A stale-claim takeover — the campaigner was already told it's under review.
+        if (original.status === CampaignStatus.UNDER_REVIEW) break;
         await this.notifications.enqueueEmail({
           type: EmailJobType.CAMPAIGN_UNDER_REVIEW,
           to: campaigner.email,
@@ -738,6 +948,20 @@ export class CampaignVerificationService {
         break;
 
       case CampaignStatus.LIVE:
+        // Resumed/reopened, not newly approved — don't send the approval email again.
+        if (
+          original.status === CampaignStatus.PAUSED ||
+          original.status === CampaignStatus.COMPLETED
+        ) {
+          await this.notifications.createNotification({
+            userId: campaignerId,
+            type: NotificationType.SYSTEM,
+            title: 'Your campaign is live again',
+            body: `Your campaign "${original.title}" is accepting donations again.`,
+            metadata: { campaignId: original.id, campaignSlug: original.slug },
+          });
+          break;
+        }
         await this.notifications.enqueueEmail({
           type: EmailJobType.CAMPAIGN_APPROVED,
           to: campaigner.email,
@@ -748,7 +972,7 @@ export class CampaignVerificationService {
           },
         });
         await this.notifications.createNotification({
-          userId: original.submittedById,
+          userId: campaignerId,
           type: NotificationType.CAMPAIGN_APPROVED,
           title: 'Campaign approved!',
           body: `Your campaign "${original.title}" has been approved and is now live.`,
@@ -767,10 +991,42 @@ export class CampaignVerificationService {
           },
         });
         await this.notifications.createNotification({
-          userId: original.submittedById,
+          userId: campaignerId,
           type: NotificationType.CAMPAIGN_REJECTED,
           title: 'Campaign not approved',
           body: `Your campaign "${original.title}" was not approved. Reason: ${options.rejectionReason ?? 'See admin feedback.'}`,
+          metadata: { campaignId: original.id, campaignSlug: original.slug },
+        });
+        break;
+
+      // Only reachable from a rejection that hit the resubmission cap — buildCampaignUpdate
+      // archives instead of rejecting. Without this the campaigner was never told.
+      case CampaignStatus.ARCHIVED:
+        if (!options.rejectionReason) break;
+        await this.notifications.enqueueEmail({
+          type: EmailJobType.CAMPAIGN_REJECTED,
+          to: campaigner.email,
+          payload: {
+            name: campaigner.firstName ?? 'Campaigner',
+            campaignTitle: original.title,
+            reason: `${options.rejectionReason} (This campaign has reached the maximum number of resubmissions and has been closed.)`,
+          },
+        });
+        await this.notifications.createNotification({
+          userId: campaignerId,
+          type: NotificationType.CAMPAIGN_REJECTED,
+          title: 'Campaign closed',
+          body: `Your campaign "${original.title}" was not approved and has reached the maximum number of resubmissions, so it has been closed. Reason: ${options.rejectionReason}`,
+          metadata: { campaignId: original.id, campaignSlug: original.slug },
+        });
+        break;
+
+      case CampaignStatus.COMPLETED:
+        await this.notifications.createNotification({
+          userId: campaignerId,
+          type: NotificationType.SYSTEM,
+          title: 'Your campaign has ended',
+          body: `Your campaign "${original.title}" reached its end date and is no longer accepting donations. Contact an administrator if you need the deadline extended.`,
           metadata: { campaignId: original.id, campaignSlug: original.slug },
         });
         break;

@@ -209,3 +209,20 @@ describe('BlogCommentsService', () => {
     ).rejects.toThrow(BadRequestException);
   });
 });
+
+describe('BlogCommentsService config', () => {
+  it('treats blank or invalid numeric settings as unset', async () => {
+    const mocks = makeCommonMocks();
+    const redis = mockDeep<RedisService>();
+    const service = new BlogCommentsService(
+      mocks.prisma as any,
+      mocks.auditLogs,
+      redis,
+      mocks.notifications,
+      mocks.cache,
+      makeConfig({ BLOG_NEW_ACCOUNT_LINK_DAYS: '', BLOG_TRUSTED_COMMENTER_THRESHOLD: 'abc' }),
+    );
+    expect((service as any).newAccountLinkDays).toBe(7);
+    expect((service as any).trustedThreshold).toBe(3);
+  });
+});

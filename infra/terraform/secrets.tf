@@ -43,8 +43,16 @@ resource "aws_secretsmanager_secret_version" "infra" {
 #       "SMTP_PASS":               "your_zoho_app_password",
 #       "SENTRY_DSN":              "https://...@sentry.io/...",
 #       "APP_URL":                 "https://staging.infaq.ng",
-#       "API_URL":                 "https://api.staging.infaq.ng"
+#       "API_URL":                 "https://api.staging.infaq.ng",
+#       "BLOG_PREVIEW_SECRET":     "..."   (openssl rand -hex 32)
 #     }'
+#
+# NOTE: put-secret-value REPLACES the whole JSON. To add one key to an existing secret, merge:
+#   aws secretsmanager get-secret-value --secret-id infaq/production/app \
+#     --query SecretString --output text \
+#   | jq --arg v "$(openssl rand -hex 32)" '. + {BLOG_PREVIEW_SECRET: $v}' > /tmp/app.json \
+#   && aws secretsmanager put-secret-value --secret-id infaq/production/app \
+#        --secret-string file:///tmp/app.json && rm /tmp/app.json
 #
 # Production:
 #   aws secretsmanager put-secret-value \
@@ -62,7 +70,8 @@ resource "aws_secretsmanager_secret_version" "infra" {
 #       "SMTP_PASS":               "your_zoho_app_password",
 #       "SENTRY_DSN":              "https://...@sentry.io/...",
 #       "APP_URL":                 "https://infaq.ng",
-#       "API_URL":                 "https://api.infaq.ng"
+#       "API_URL":                 "https://api.infaq.ng",
+#       "BLOG_PREVIEW_SECRET":     "..."   (openssl rand -hex 32)
 #     }'
 
 resource "aws_secretsmanager_secret" "app" {

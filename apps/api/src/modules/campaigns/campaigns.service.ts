@@ -17,6 +17,7 @@ import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.
 import { EmailJobType, JwtPayload, UserRole } from '@infaq/types';
 import { KYC_GOAL_CAP_KOBO } from '../../common/constants/kyc.constants';
 import { formatKoboToNaira } from '../../common/utils/money.util';
+import { isCampaignAcceptingDonations } from '../../common/utils/campaign.util';
 import { createHash } from 'crypto';
 import { PaystackService } from '../payments/paystack.service';
 import { CreateCampaignDto } from './dto/create-campaign.dto';
@@ -32,6 +33,56 @@ import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { AuditCategory } from '@prisma/client';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
+import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
+
+// Statuses a campaign is publicly visible in. Drafts, campaigns in review, rejected and
+// archived campaigns are only visible to their owner (/me/campaigns) and admins.
+const PUBLIC_STATUSES: CampaignStatus[] = [
+  CampaignStatus.LIVE,
+  CampaignStatus.PAUSED,
+  CampaignStatus.COMPLETED,
+];
+
+// Statuses a campaigner may still change content that admins review (bank details, documents).
+// Once submitted, changes go through an admin so what goes live is what was reviewed.
+const CAMPAIGNER_EDITABLE_STATUSES: CampaignStatus[] = [
+  CampaignStatus.DRAFT,
+  CampaignStatus.REJECTED,
+];
+
+// Explicit allow-list for public responses. Selecting the whole row leaked internal and
+// private fields (Paystack subaccount/customer codes, reviewer IDs, rejection reasons) and,
+// via relations, private supporting documents and the organisation contact's phone number.
+// The donation account number/bank/name are public by design — donors transfer to them.
+const PUBLIC_CAMPAIGN_SELECT = {
+  id: true,
+  slug: true,
+  title: true,
+  tagline: true,
+  story: true,
+  shaykhNote: true,
+  status: true,
+  causeType: true,
+  givingType: true,
+  isZakatEligible: true,
+  zakatJustification: true,
+  goalAmountKobo: true,
+  currency: true,
+  recipientType: true,
+  location: true,
+  urgencyLevel: true,
+  endDate: true,
+  coverImages: true,
+  verifiedAt: true,
+  donationAccountNumber: true,
+  donationAccountBank: true,
+  donationAccountName: true,
+  createdAt: true,
+  updatedAt: true,
+  createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
+  organizationDetail: { select: { organizationName: true, organizationType: true } },
+  _count: { select: { donations: { where: { status: 'SUCCESSFUL' as const } } } },
+} satisfies Prisma.CampaignSelect;
 
 @Injectable()
 export class CampaignsService {
@@ -44,6 +95,7 @@ export class CampaignsService {
     private readonly config: ConfigService,
     private readonly paystack: PaystackService,
     private readonly auditLogs: AuditLogsService,
+    private readonly verification: CampaignVerificationService,
   ) {}
 
   // ── Public: List live campaigns ───────────────────────────────────────────
@@ -58,29 +110,30 @@ export class CampaignsService {
     if (cached) return cached;
 
     const where: Prisma.CampaignWhereInput = {
-      status: { in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED] },
+      status: { in: PUBLIC_STATUSES },
       deletedAt: null,
       ...(causeType && { causeType }),
       ...(givingType && { givingType }),
     };
 
-    const orderBy = this.buildOrderBy(sort);
     const { skip, take } = paginate(page, limit);
 
-    const [campaigns, total] = await this.prisma.$transaction([
-      this.prisma.campaign.findMany({
-        where,
-        orderBy,
-        skip,
-        take,
-        include: {
-          createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
-          organizationDetail: true,
-          _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
-        },
-      }),
-      this.prisma.campaign.count({ where }),
-    ]);
+    const [campaigns, total] =
+      sort === CampaignSortBy.MOST_FUNDED
+        ? await Promise.all([
+            this.findMostFundedPage({ causeType, givingType }, skip, take),
+            this.prisma.campaign.count({ where }),
+          ])
+        : await this.prisma.$transaction([
+            this.prisma.campaign.findMany({
+              where,
+              orderBy: this.buildOrderBy(sort),
+              skip,
+              take,
+              select: PUBLIC_CAMPAIGN_SELECT,
+            }),
+            this.prisma.campaign.count({ where }),
+          ]);
 
     const campaignIds = campaigns.map((c) => c.id);
     const raisedTotals = await this.prisma.donation.groupBy({
@@ -112,14 +165,27 @@ export class CampaignsService {
     if (cached) return cached;
 
     const campaign = await this.prisma.campaign.findFirst({
-      where: { OR: [{ slug }, { previousSlug: slug }], deletedAt: null },
-      include: {
-        createdBy: { select: { id: true, firstName: true, lastName: true, avatarUrl: true } },
-        organizationDetail: true,
-        milestones: { orderBy: { targetKobo: 'asc' } },
-        updates: { orderBy: { createdAt: 'desc' }, take: 5 },
-        documents: true,
-        _count: { select: { donations: { where: { status: 'SUCCESSFUL' } } } },
+      where: {
+        OR: [{ slug }, { previousSlug: slug }],
+        status: { in: PUBLIC_STATUSES },
+        deletedAt: null,
+      },
+      select: {
+        ...PUBLIC_CAMPAIGN_SELECT,
+        milestones: {
+          select: { id: true, label: true, targetKobo: true, reachedAt: true },
+          orderBy: { targetKobo: 'asc' },
+        },
+        // Only approved updates — pending/rejected ones were previously served here too.
+        updates: {
+          where: { status: 'PUBLISHED' },
+          select: { id: true, title: true, body: true, imageUrl: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        },
+        // Supporting documents are uploaded to a private folder (medical records, IDs, bills)
+        // and reviewed by admins — publicly, only show that they exist, never their URLs.
+        documents: { select: { id: true, label: true, fileType: true } },
       },
     });
 
@@ -141,6 +207,9 @@ export class CampaignsService {
         totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
         donorCount: campaign._count.donations,
         daysLeft,
+        isAcceptingDonations: isCampaignAcceptingDonations(campaign),
+        // Recorded by POST /campaigns/:id/share but previously never returned anywhere.
+        shareCount: Number((await this.redis.get(`campaign:shares:${campaign.id}`)) ?? 0),
         percentFunded:
           campaign.goalAmountKobo > 0n
             ? Number(((totalRaised._sum.amountKobo ?? 0n) * 100n) / campaign.goalAmountKobo)
@@ -191,6 +260,7 @@ export class CampaignsService {
     if (source === 'USER') {
       await this.assertGoalWithinTierCap(userId, dto.goalAmountKobo);
     }
+    assertEndDateInFuture(dto.endDate);
 
     const data = {
       title: dto.title,
@@ -285,6 +355,7 @@ export class CampaignsService {
     if (campaign.status !== CampaignStatus.DRAFT && campaign.status !== CampaignStatus.REJECTED) {
       throw new ForbiddenException('Campaign can only be edited in DRAFT or REJECTED status');
     }
+    assertEndDateInFuture(dto.endDate);
 
     const data = this.buildUpdateData(dto);
     if (dto.goalAmountKobo !== undefined) {
@@ -349,13 +420,25 @@ export class CampaignsService {
     clientInfo?: ClientInfo,
   ) {
     const campaign = await this.findById(campaignId);
+    assertEndDateInFuture(dto.endDate);
 
     const data = this.buildUpdateData(dto);
     if (dto.goalAmountKobo !== undefined) {
       data.goalAmountKobo = BigInt(dto.goalAmountKobo);
     }
 
-    const updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
+    let updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
+
+    // Extending (or removing) the deadline of a campaign the daily job already completed is
+    // only useful if it starts accepting donations again — reopen it rather than leaving the
+    // admin with a future end date on a campaign that still rejects every donation.
+    if (dto.endDate !== undefined && campaign.status === CampaignStatus.COMPLETED) {
+      updated = await this.verification.resume(
+        campaignId,
+        actor.sub,
+        'Reopened — end date extended by admin',
+      );
+    }
 
     if (dto.milestones !== undefined) {
       await this.upsertMilestones(campaignId, dto.milestones);
@@ -371,8 +454,8 @@ export class CampaignsService {
       });
     }
 
-    await this.redis.del(`campaign:${campaign.slug}`);
     await this.redis.del(`campaign:stats:${campaign.slug}`);
+    await this.redis.delPattern('campaign:list:*');
 
     await this.auditLogs.log({
       actorId: actor.sub,
@@ -405,37 +488,63 @@ export class CampaignsService {
     if (dto.recipientType !== undefined) data.recipientType = dto.recipientType;
     if (dto.location !== undefined) data.location = dto.location;
     if (dto.urgencyLevel !== undefined) data.urgencyLevel = dto.urgencyLevel;
-    if (dto.endDate !== undefined) data.endDate = new Date(dto.endDate);
+    // null clears the deadline — new Date(null) would otherwise store 1970-01-01, which the
+    // daily completion job then treats as expired.
+    if (dto.endDate !== undefined)
+      data.endDate = dto.endDate === null ? null : new Date(dto.endDate);
     if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
 
     return data;
   }
 
+  // Replaces the campaign's milestone list. Every supplied id must already belong to THIS
+  // campaign — updating by id alone let a campaigner overwrite another campaign's milestones
+  // by sending its ids. Validated up front, then applied atomically.
   private async upsertMilestones(campaignId: string, milestones: MilestoneDto[]): Promise<void> {
-    // Delete milestones not present in the new list (identified by id)
     const keepIds = milestones.filter((m) => m.id).map((m) => m.id as string);
-    await this.prisma.campaignMilestone.deleteMany({
-      where: { campaignId, id: { notIn: keepIds } },
-    });
 
-    for (const m of milestones) {
-      if (m.id) {
-        await this.prisma.campaignMilestone.update({
-          where: { id: m.id },
-          data: { label: m.label, targetKobo: BigInt(m.targetKobo) },
-        });
-      } else {
-        await this.prisma.campaignMilestone.create({
-          data: { campaignId, label: m.label, targetKobo: BigInt(m.targetKobo) },
-        });
-      }
+    const owned = await this.prisma.campaignMilestone.findMany({
+      where: { campaignId, id: { in: keepIds } },
+      select: { id: true },
+    });
+    const ownedIds = new Set(owned.map((m) => m.id));
+    const foreign = keepIds.filter((id) => !ownedIds.has(id));
+    if (foreign.length > 0) {
+      throw new BadRequestException(
+        `Milestone(s) not found on this campaign: ${foreign.join(', ')}`,
+      );
     }
+
+    await this.prisma.$transaction([
+      this.prisma.campaignMilestone.deleteMany({
+        where: { campaignId, id: { notIn: keepIds } },
+      }),
+      ...milestones.map((m) =>
+        m.id
+          ? this.prisma.campaignMilestone.update({
+              where: { id: m.id, campaignId },
+              data: { label: m.label, targetKobo: BigInt(m.targetKobo) },
+            })
+          : this.prisma.campaignMilestone.create({
+              data: { campaignId, label: m.label, targetKobo: BigInt(m.targetKobo) },
+            }),
+      ),
+    ]);
   }
 
   // ── Campaigner: Add bank details ──────────────────────────────────────────
 
-  async upsertBankDetails(campaignId: string, userId: string, dto: AddBankDetailDto) {
-    await this.findOwned(campaignId, userId);
+  async upsertBankDetails(
+    campaignId: string,
+    userId: string,
+    dto: AddBankDetailDto,
+    clientInfo?: ClientInfo,
+  ) {
+    const campaign = await this.findOwned(campaignId, userId);
+    // The payout account is part of what admins review. Letting the owner swap it after
+    // submission meant a live campaign's withdrawals could be redirected to an unreviewed
+    // account — post-approval changes go through an admin (adminUpsertBankDetails).
+    this.assertCampaignerCanEditReviewedContent(campaign, 'Bank details');
 
     const { accountName } = await this.paystack.resolveAccountNumber(
       dto.accountNumber,
@@ -447,7 +556,7 @@ export class CampaignsService {
       this.config.getOrThrow('ENCRYPTION_KEY'),
     );
 
-    return this.prisma.campaignBankDetail.upsert({
+    const bankDetail = await this.prisma.campaignBankDetail.upsert({
       where: { campaignId },
       create: {
         campaignId,
@@ -463,12 +572,36 @@ export class CampaignsService {
         accountName,
       },
     });
+
+    await this.auditLogs.log({
+      actorId: userId,
+      category: AuditCategory.CAMPAIGN,
+      action: AUDIT_ACTIONS.CAMPAIGN_BANK_DETAILS_SET,
+      targetType: 'Campaign',
+      targetId: campaignId,
+      description: `Campaigner set bank details for campaign "${campaign.title}"`,
+      metadata: { bankName: dto.bankName, accountLast4: dto.accountNumber.slice(-4) },
+      ...clientInfo,
+    });
+
+    return bankDetail;
+  }
+
+  private assertCampaignerCanEditReviewedContent(campaign: Campaign, what: string): void {
+    if (!CAMPAIGNER_EDITABLE_STATUSES.includes(campaign.status)) {
+      throw new ForbiddenException(
+        `${what} can only be changed while the campaign is a draft or rejected — contact an administrator to change them now`,
+      );
+    }
   }
 
   // ── Campaigner: Add document ──────────────────────────────────────────────
 
   async addDocument(campaignId: string, userId: string, dto: AddDocumentDto) {
-    await this.findOwned(campaignId, userId);
+    const campaign = await this.findOwned(campaignId, userId);
+    // Documents are evidence the reviewer approves against — adding them mid-review or after
+    // approval would put unreviewed material on the campaign.
+    this.assertCampaignerCanEditReviewedContent(campaign, 'Documents');
 
     const count = await this.prisma.campaignDocument.count({ where: { campaignId } });
     if (count >= 10) throw new BadRequestException('Maximum 10 documents per campaign');
@@ -502,6 +635,16 @@ export class CampaignsService {
       dto.bankCode,
     );
 
+    // A live campaign's donations settle through its Paystack subaccount, which carries its
+    // own copy of the payout account. Update Paystack first: if that fails nothing changes,
+    // instead of the DB pointing at one account while Paystack keeps paying the old one.
+    if (campaign.subaccountCode) {
+      await this.paystack.updateSubaccount(campaign.subaccountCode, {
+        bankCode: dto.bankCode,
+        accountNumber: dto.accountNumber,
+      });
+    }
+
     const encryptedAccountNumber = encrypt(
       dto.accountNumber,
       this.config.getOrThrow('ENCRYPTION_KEY'),
@@ -533,7 +676,11 @@ export class CampaignsService {
       targetType: 'Campaign',
       targetId: campaignId,
       description: `Set bank details for campaign "${campaign.title}"`,
-      metadata: { bankName: dto.bankName },
+      metadata: {
+        bankName: dto.bankName,
+        accountLast4: dto.accountNumber.slice(-4),
+        subaccountUpdated: Boolean(campaign.subaccountCode),
+      },
       ...clientInfo,
     });
 
@@ -764,12 +911,7 @@ export class CampaignsService {
           _sum: { amountKobo: true },
         }),
         this.prisma.campaign.count({
-          where: {
-            status: {
-              in: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED],
-            },
-            deletedAt: null,
-          },
+          where: { status: CampaignStatus.LIVE, deletedAt: null },
         }),
         this.prisma.donation.groupBy({
           by: ['donorEmail'],
@@ -811,7 +953,7 @@ export class CampaignsService {
 
   async getCampaignUpdates(campaignId: string) {
     const campaign = await this.prisma.campaign.findFirst({
-      where: { id: campaignId, deletedAt: null },
+      where: { id: campaignId, status: { in: PUBLIC_STATUSES }, deletedAt: null },
       select: { id: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
@@ -942,10 +1084,46 @@ export class CampaignsService {
     switch (sort) {
       case CampaignSortBy.URGENCY:
         return [{ urgencyLevel: 'desc' }, { createdAt: 'desc' }];
-      case CampaignSortBy.MOST_FUNDED:
-        return [{ createdAt: 'desc' }]; // Would need a view or computed field for proper sort
       default:
         return [{ createdAt: 'desc' }];
     }
+  }
+
+  // Prisma can't order campaigns by an aggregate over a relation, so the page of ids is picked
+  // in SQL (raised total desc, newest first on ties — campaigns with no donations sort last)
+  // and the rows are then loaded through the normal public select, preserving that order.
+  // Filters mirror findAll's `where`; enum columns are compared as text so they can be bound.
+  private async findMostFundedPage(
+    filters: { causeType?: string; givingType?: string },
+    skip: number,
+    take: number,
+  ) {
+    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT c.id
+      FROM "Campaign" c
+      LEFT JOIN "Donation" d ON d."campaignId" = c.id AND d.status = 'SUCCESSFUL'
+      WHERE c.status::text IN (${Prisma.join(PUBLIC_STATUSES)})
+        AND c."deletedAt" IS NULL
+        ${filters.causeType ? Prisma.sql`AND c."causeType"::text = ${filters.causeType}` : Prisma.empty}
+        ${filters.givingType ? Prisma.sql`AND c."givingType"::text = ${filters.givingType}` : Prisma.empty}
+      GROUP BY c.id
+      ORDER BY COALESCE(SUM(d."amountKobo"), 0) DESC, c."createdAt" DESC
+      LIMIT ${take} OFFSET ${skip}
+    `;
+    const ids = rows.map((r) => r.id);
+    if (!ids.length) return [];
+
+    const campaigns = await this.prisma.campaign.findMany({
+      where: { id: { in: ids } },
+      select: PUBLIC_CAMPAIGN_SELECT,
+    });
+    const byId = new Map(campaigns.map((c) => [c.id, c]));
+    return ids.flatMap((id) => byId.get(id) ?? []);
+  }
+}
+
+function assertEndDateInFuture(endDate: string | null | undefined): void {
+  if (endDate && new Date(endDate).getTime() <= Date.now()) {
+    throw new BadRequestException('endDate must be in the future');
   }
 }

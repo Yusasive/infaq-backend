@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockDeep, DeepMockProxy } from 'vitest-mock-extended';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { WithdrawalStatus } from '@prisma/client';
 import { UserRole } from '@infaq/types';
@@ -11,6 +11,9 @@ import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { PaystackService } from '../../payments/paystack.service';
 import { AuditLogsService } from '../../audit-logs/audit-logs.service';
+
+// The legacy (transfer) path decrypts the stored account number before calling Paystack.
+vi.mock('../../../common/utils/crypto.util', () => ({ decrypt: () => '0123456789' }));
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -119,12 +122,15 @@ describe('WithdrawalsService concurrency guards', () => {
     });
 
     it('releases the claim back to PENDING if the Paystack call fails', async () => {
-      const withdrawal = makePendingWithdrawal();
+      // Legacy campaign (no subaccount) — the only path that still calls Paystack on approval.
+      const withdrawal = makePendingWithdrawal({
+        campaign: { ...makePendingWithdrawal().campaign, subaccountCode: null },
+      });
       prisma.withdrawal.findUnique.mockResolvedValue(withdrawal);
       (prisma.withdrawal.updateMany as any).mockResolvedValue({ count: 1 });
 
       const paystack = mockDeep<PaystackService>();
-      (paystack.updateSubaccount as any).mockRejectedValue(new Error('Paystack down'));
+      (paystack.getBalance as any).mockRejectedValue(new Error('Paystack down'));
 
       const config = mockDeep<ConfigService>();
       (config.get as any).mockImplementation((_key: string, def?: any) => def);
@@ -149,12 +155,15 @@ describe('WithdrawalsService concurrency guards', () => {
     });
 
     it('does not finalize to APPROVED when the Paystack call fails', async () => {
-      const withdrawal = makePendingWithdrawal();
+      // Legacy campaign (no subaccount) — the only path that still calls Paystack on approval.
+      const withdrawal = makePendingWithdrawal({
+        campaign: { ...makePendingWithdrawal().campaign, subaccountCode: null },
+      });
       prisma.withdrawal.findUnique.mockResolvedValue(withdrawal);
       (prisma.withdrawal.updateMany as any).mockResolvedValue({ count: 1 });
 
       const paystack = mockDeep<PaystackService>();
-      (paystack.updateSubaccount as any).mockRejectedValue(new Error('Paystack down'));
+      (paystack.getBalance as any).mockRejectedValue(new Error('Paystack down'));
 
       const config = mockDeep<ConfigService>();
       (config.get as any).mockImplementation((_key: string, def?: any) => def);
@@ -212,6 +221,133 @@ describe('WithdrawalsService concurrency guards', () => {
           rejectionReason: 'Bank details could not be verified',
         },
       });
+    });
+  });
+
+  // ── Subaccount campaigns: manual settlement ─────────────────────────────
+
+  describe('approve() — subaccount campaigns', () => {
+    it('never switches the subaccount to auto settlement', async () => {
+      const paystack = mockDeep<PaystackService>();
+      const config = mockDeep<ConfigService>();
+      (config.get as any).mockImplementation((_key: string, def?: any) => def);
+      const svc = new WithdrawalsService(
+        prisma as any,
+        mockDeep<RedisService>(),
+        mockDeep<NotificationsService>(),
+        paystack,
+        config,
+        mockDeep<AuditLogsService>(),
+      );
+      const withdrawal = makePendingWithdrawal();
+      prisma.withdrawal.findUnique.mockResolvedValue(withdrawal);
+      (prisma.withdrawal.updateMany as any).mockResolvedValue({ count: 1 });
+      prisma.withdrawal.update.mockResolvedValue({
+        ...withdrawal,
+        status: WithdrawalStatus.APPROVED,
+      });
+
+      await svc.approve(WITHDRAWAL_ID, ACTOR_ID, UserRole.SUPER_ADMIN, {});
+
+      expect(paystack.updateSubaccount).not.toHaveBeenCalled();
+      expect(paystack.initiateTransfer).not.toHaveBeenCalled();
+      // APPROVED with no transferRef = awaiting manual settlement.
+      expect(prisma.withdrawal.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: WithdrawalStatus.APPROVED, transferRef: null }),
+        }),
+      );
+    });
+  });
+
+  describe('markDisbursed()', () => {
+    const approved = () =>
+      makePendingWithdrawal({ status: WithdrawalStatus.APPROVED, transferRef: null });
+
+    it('moves an approved manual-settlement withdrawal to DISBURSED with the settlement ref', async () => {
+      prisma.withdrawal.findUnique.mockResolvedValue(approved());
+      (prisma.withdrawal.updateMany as any).mockResolvedValue({ count: 1 });
+      prisma.withdrawal.findUniqueOrThrow.mockResolvedValue({
+        ...approved(),
+        status: WithdrawalStatus.DISBURSED,
+      });
+
+      const result = await service.markDisbursed(WITHDRAWAL_ID, ACTOR_ID, {
+        settlementReference: 'STL_123',
+      });
+
+      expect(result.status).toBe(WithdrawalStatus.DISBURSED);
+      expect(prisma.withdrawal.updateMany).toHaveBeenCalledWith({
+        where: { id: WITHDRAWAL_ID, status: WithdrawalStatus.APPROVED, transferRef: null },
+        data: expect.objectContaining({
+          status: WithdrawalStatus.DISBURSED,
+          transferRef: 'STL_123',
+        }),
+      });
+    });
+
+    it('refuses withdrawals paid by Paystack transfer (they settle via webhook)', async () => {
+      prisma.withdrawal.findUnique.mockResolvedValue({ ...approved(), transferRef: 'TRF_1' });
+
+      await expect(
+        service.markDisbursed(WITHDRAWAL_ID, ACTOR_ID, { settlementReference: 'STL_123' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+
+    it('refuses withdrawals that are not approved', async () => {
+      prisma.withdrawal.findUnique.mockResolvedValue(makePendingWithdrawal());
+
+      await expect(
+        service.markDisbursed(WITHDRAWAL_ID, ACTOR_ID, { settlementReference: 'STL_123' }),
+      ).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  // ── Create: limit/balance checks are serialised with the insert ──────────
+
+  describe('create()', () => {
+    beforeEach(() => {
+      prisma.campaign.findFirst.mockResolvedValue({
+        id: 'cmp_abc123',
+        title: 'Test Campaign',
+        status: 'LIVE',
+        createdById: 'owner_001',
+        bankDetails: { id: 'bd_1' },
+      } as any);
+      prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'VERIFIED' } as any);
+      (prisma.$executeRaw as any).mockResolvedValue(1);
+      prisma.user.findMany.mockResolvedValue([]);
+    });
+
+    it('takes an advisory lock on the owner before checking balance and inserting', async () => {
+      prisma.withdrawal.aggregate.mockResolvedValue({ _sum: { amountKobo: 0n } } as any);
+      prisma.donation.aggregate.mockResolvedValue({ _sum: { netAmountKobo: 500_000n } } as any);
+      prisma.withdrawal.create.mockResolvedValue({ id: 'wd_new' } as any);
+
+      await service.create(ACTOR_ID, { campaignId: 'cmp_abc123', amountKobo: 100_000 });
+
+      expect(prisma.$executeRaw).toHaveBeenCalled();
+      const lockOrder = (prisma.$executeRaw as any).mock.invocationCallOrder[0];
+      const insertOrder = (prisma.withdrawal.create as any).mock.invocationCallOrder[0];
+      expect(lockOrder).toBeLessThan(insertOrder);
+    });
+
+    it('rejects a request larger than the available balance', async () => {
+      prisma.withdrawal.aggregate.mockResolvedValue({ _sum: { amountKobo: 450_000n } } as any);
+      prisma.donation.aggregate.mockResolvedValue({ _sum: { netAmountKobo: 500_000n } } as any);
+
+      await expect(
+        service.create(ACTOR_ID, { campaignId: 'cmp_abc123', amountKobo: 100_000 }),
+      ).rejects.toThrow('Insufficient balance');
+      expect(prisma.withdrawal.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses withdrawals for owners who have not completed KYC', async () => {
+      prisma.user.findUnique.mockResolvedValue({ campaignerTier: 'UNVERIFIED' } as any);
+
+      await expect(
+        service.create(ACTOR_ID, { campaignId: 'cmp_abc123', amountKobo: 100_000 }),
+      ).rejects.toThrow(ForbiddenException);
     });
   });
 });

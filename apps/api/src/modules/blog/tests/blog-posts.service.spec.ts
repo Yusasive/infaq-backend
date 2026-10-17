@@ -424,6 +424,31 @@ describe('BlogPostsService', () => {
   });
 
   describe('preview links', () => {
+    it('falls back to JWT_SECRET when BLOG_PREVIEW_SECRET is blank', async () => {
+      const blankSecret = new BlogPostsService(
+        mocks.prisma as any,
+        mocks.auditLogs,
+        makeConfig({ BLOG_PREVIEW_SECRET: '' }),
+        mocks.cache,
+        views,
+        newsletter,
+        mocks.notifications,
+      );
+      const exp = Math.floor(Date.now() / 1000) + 60;
+      mocks.prisma.blogPost.findFirst.mockResolvedValue({
+        id: 'post_1',
+        previewTokenVersion: 0,
+      } as any);
+
+      // A token signed with the empty-key secret must NOT be accepted.
+      await expect(
+        blankSecret.getPreview(signPreviewToken('post_1', 0, exp, 'blog-preview:')),
+      ).rejects.toThrow(NotFoundException);
+      await expect(
+        blankSecret.getPreview(signPreviewToken('post_1', 0, exp, PREVIEW_SECRET)),
+      ).resolves.toMatchObject({ id: 'post_1' });
+    });
+
     const draft = { id: 'post_1', title: 'Draft', previewTokenVersion: 2, status: 'DRAFT' };
 
     it('issues a link that resolves the draft until it expires', async () => {

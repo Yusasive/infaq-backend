@@ -5,9 +5,10 @@ import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { PaymentsModule } from '../payments/payments.module';
+import { CampaignVerificationModule } from '../campaign-verification/campaign-verification.module';
 
 @Module({
-  imports: [NotificationsModule, PaymentsModule],
+  imports: [NotificationsModule, PaymentsModule, CampaignVerificationModule],
   controllers: [CampaignsController],
   providers: [CampaignsService, PrismaService, RedisService],
   exports: [CampaignsService],

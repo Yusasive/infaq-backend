@@ -1,4 +1,4 @@
-import { IsString, IsInt, Min, IsOptional, MinLength } from 'class-validator';
+import { IsString, IsInt, Min, IsOptional, MinLength, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -36,4 +36,21 @@ export class RejectWithdrawalDto {
   @IsString()
   @MinLength(20)
   rejectionReason: string;
+}
+
+export class MarkWithdrawalDisbursedDto {
+  @ApiProperty({
+    description: 'Reference of the subaccount settlement in the Paystack dashboard',
+    example: 'STL_xxxxxxxx',
+  })
+  @IsString()
+  @MinLength(3)
+  @MaxLength(100)
+  settlementReference: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  notes?: string;
 }

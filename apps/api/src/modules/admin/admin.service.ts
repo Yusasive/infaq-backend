@@ -16,6 +16,8 @@ import {
   Prisma,
 } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { createId } from '@paralleldrive/cuid2';
+import { recordReachedMilestones } from '../../common/utils/milestone.util';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
@@ -314,11 +316,29 @@ export class AdminService {
       await tx.campaignMilestone.deleteMany({ where: { campaignId } });
       await tx.campaignUpdate.deleteMany({ where: { campaignId } });
       await tx.campaignBankDetail.deleteMany({ where: { campaignId } });
+      // RESTRICT foreign key — without this every organisation campaign failed to delete.
+      await tx.campaignOrganizationDetail.deleteMany({ where: { campaignId } });
       await tx.campaign.delete({ where: { id: campaignId } });
     });
 
-    await this.redis.del(`campaign:${campaign.slug}`);
+    // The campaign's bank transfer account is a real NUBAN on Paystack. Left active, any
+    // transfer into it would arrive for a customer code that no longer maps to a campaign
+    // and be silently dropped by the webhook. Done after the delete commits so a blocked
+    // delete never leaves a surviving campaign without its account.
+    if (campaign.donationAccountId) {
+      try {
+        await this.paystack.deactivateDedicatedAccount(campaign.donationAccountId);
+      } catch (err) {
+        this.logger.error(
+          `Hard-deleted campaign ${campaignId} but failed to deactivate its donation account ` +
+            `${campaign.donationAccountId} — deactivate it manually in the Paystack dashboard: ` +
+            `${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
     await this.redis.del(`campaign:stats:${campaign.slug}`);
+    await this.redis.delPattern('campaign:list:*');
     await this.redis.del('platform:stats');
     await this.redis.del('admin:dashboard:stats');
 
@@ -493,10 +513,9 @@ export class AdminService {
       d.gatewayReference,
     ]);
 
-    const csv = [
-      headers.join(','),
-      ...rows.map((r: string[]) => r.map((v: string) => `"${v}"`).join(',')),
-    ].join('\n');
+    const csv = [headers.join(','), ...rows.map((r: string[]) => r.map(toCsvCell).join(','))].join(
+      '\n',
+    );
     return csv;
   }
 
@@ -598,6 +617,8 @@ export class AdminService {
   // The campaign stats cache (campaigns.service.ts findBySlug) is keyed by SLUG, since that's
   // the lookup param for GET /campaigns/:slug — callers here only ever have the campaign ID, so
   // resolve the slug before invalidating instead of deleting a key that was never cached.
+  // Called wherever a campaign's raised total changes (reconciliation, imports, manual
+  // adjustments) — also records any milestones the new total has crossed.
   private async invalidateCampaignStatsCache(campaignId: string): Promise<void> {
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: campaignId },
@@ -606,8 +627,14 @@ export class AdminService {
     if (campaign) {
       await this.redis.del(`campaign:stats:${campaign.slug}`);
     }
+    await recordReachedMilestones(this.prisma, campaignId);
   }
 
+  // Recipients are this campaign's own signed-in donors plus anyone who explicitly followed
+  // it, filtered by their CAMPAIGN_UPDATE preference — a per-campaign preference overrides
+  // the global one, and no preference at all means the default (enabled). Previously the
+  // global preference alone qualified a user, so every user who had opened their settings
+  // got every campaign's updates, and a per-campaign opt-out was overridden by the global row.
   private async notifyDonorsOfUpdate(campaignId: string, updateTitle: string): Promise<void> {
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: campaignId },
@@ -615,21 +642,35 @@ export class AdminService {
     });
     if (!campaign) return;
 
-    // Find opted-in donors: donors with CAMPAIGN_UPDATE pref for this campaign, or global pref enabled
-    const optedInDonorIds = await this.prisma.notificationPreference.findMany({
+    const donorRows = await this.prisma.donation.findMany({
+      where: { campaignId, status: DonationStatus.SUCCESSFUL, donorId: { not: null } },
+      select: { donorId: true },
+      distinct: ['donorId'],
+    });
+    const donorIds = donorRows.map((d) => d.donorId as string);
+
+    const prefs = await this.prisma.notificationPreference.findMany({
       where: {
         type: 'CAMPAIGN_UPDATE',
-        enabled: true,
-        OR: [{ campaignId }, { campaignId: null }],
+        OR: [{ campaignId }, { campaignId: null, userId: { in: donorIds } }],
       },
-      select: { userId: true },
+      select: { userId: true, campaignId: true, enabled: true },
     });
 
-    if (!optedInDonorIds.length) return;
+    const campaignPref = new Map<string, boolean>();
+    const globalPref = new Map<string, boolean>();
+    for (const p of prefs) {
+      (p.campaignId ? campaignPref : globalPref).set(p.userId, p.enabled);
+    }
 
-    const donorIds = [...new Set(optedInDonorIds.map((p: { userId: string }) => p.userId))];
+    const candidates = new Set([...donorIds, ...campaignPref.keys()]);
+    const recipientIds = [...candidates].filter(
+      (id) => campaignPref.get(id) ?? globalPref.get(id) ?? true,
+    );
+    if (!recipientIds.length) return;
+
     const donors = await this.prisma.user.findMany({
-      where: { id: { in: donorIds }, deletedAt: null },
+      where: { id: { in: recipientIds }, deletedAt: null },
       select: { id: true, email: true, firstName: true },
     });
 
@@ -641,7 +682,8 @@ export class AdminService {
           name: d.firstName ?? 'Donor',
           campaignTitle: campaign.title,
           updateTitle,
-          campaignUrl: `/campaigns/${campaign.slug}`,
+          // Absolute — a relative link doesn't resolve inside an email client.
+          campaignUrl: `${this.config.get('APP_URL')}/campaigns/${campaign.slug}`,
         },
       })),
     );
@@ -1100,7 +1142,9 @@ export class AdminService {
         feeCoveredKobo: BigInt(0),
         currency: 'NGN',
         paymentGateway: PaymentGateway.MANUAL,
-        gatewayReference: `ADMIN_ADJ_${Date.now()}_${campaign.id.slice(-6)}`,
+        // createId, not Date.now(): two adjustments in the same millisecond collided on the
+        // unique gatewayReference and failed with a 500.
+        gatewayReference: `ADMIN_ADJ_${createId()}`,
         status: DonationStatus.SUCCESSFUL,
         donorName: adminName,
         donorEmail: null,
@@ -1109,9 +1153,9 @@ export class AdminService {
       },
     });
 
-    // Invalidate campaign cache so the new total is reflected immediately
-    await this.redis.del(`campaign:${campaign.slug}`);
-    await this.redis.del(`campaign:donations:${campaign.id}:*`);
+    // Refresh the public campaign page (keyed by slug) and record any milestones crossed.
+    await this.invalidateCampaignStatsCache(campaign.id);
+    await this.redis.delPattern('campaign:list:*');
     await this.redis.del('platform:stats');
     await this.redis.del('admin:dashboard:stats');
 
@@ -1259,6 +1303,48 @@ export class AdminService {
 
         // No record in our DB — reconstruct from Paystack metadata
         const meta = txn.metadata as { campaignId?: string; coverFee?: boolean };
+
+        // Bank transfers into a campaign's Dedicated Virtual Account never went through
+        // /donations/initiate, so they carry no metadata — they're identified by the
+        // account's (synthetic) customer, exactly as the webhook does.
+        if (!meta?.campaignId && txn.customer.customerCode) {
+          const dvaCampaign = await this.prisma.campaign.findUnique({
+            where: { donationAccountCustomerCode: txn.customer.customerCode },
+            select: { id: true },
+          });
+          if (dvaCampaign) {
+            this.logger.log(
+              `Reconcile: creating bank-transfer Donation for ${txn.reference} (campaign: ${dvaCampaign.id})`,
+            );
+            if (!dryRun) {
+              const amountKobo = BigInt(txn.amount);
+              await this.prisma.donation.create({
+                data: {
+                  campaignId: dvaCampaign.id,
+                  donorId: null,
+                  amountKobo,
+                  currency: txn.currency || 'NGN',
+                  feeCoveredKobo: 0n,
+                  netAmountKobo: amountKobo,
+                  paymentGateway: 'PAYSTACK',
+                  gatewayReference: txn.reference,
+                  status: DonationStatus.SUCCESSFUL,
+                  donorName: 'Bank Transfer Donor',
+                  // The customer email is the synthetic donation+...@infaq.ng address, not a
+                  // donor's — storing it would count as one fake "donor" in platform stats.
+                  donorEmail: null,
+                  visibility: DonorVisibility.PUBLIC_ALL,
+                  createdAt: new Date(txn.createdAt),
+                },
+              });
+              await this.invalidateCampaignStatsCache(dvaCampaign.id);
+              await this.redis.del('platform:stats');
+            }
+            stats.newCreated++;
+            continue;
+          }
+        }
+
         const campaignId = meta?.campaignId;
 
         if (!campaignId) {
@@ -1508,4 +1594,12 @@ export class AdminService {
     const approxFee = totalChargedKobo - (totalChargedKobo * 1000n) / 1015n;
     return approxFee > cap ? cap : approxFee;
   }
+}
+
+// Quotes a CSV cell (doubling embedded quotes, which previously broke the row) and neutralises
+// spreadsheet formula injection: donor names come from user input and bank-transfer sender
+// names, and a value starting with = + - @ (or tab/CR) would run as a formula in Excel/Sheets.
+function toCsvCell(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  return `"${safe.replace(/"/g, '""')}"`;
 }

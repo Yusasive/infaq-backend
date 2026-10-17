@@ -159,10 +159,15 @@ export class CreateCampaignDto {
   @IsEnum(UrgencyLevel)
   urgencyLevel?: UrgencyLevel;
 
-  @ApiPropertyOptional({ description: 'ISO 8601 date string', example: '2026-12-31T23:59:59.000Z' })
+  @ApiPropertyOptional({
+    description:
+      'ISO 8601 date string, must be in the future. Send null on update to remove the deadline.',
+    example: '2026-12-31T23:59:59.000Z',
+    nullable: true,
+  })
   @IsOptional()
   @IsDateString()
-  endDate?: string;
+  endDate?: string | null;
 
   @ApiProperty({ description: 'Cloudinary URLs (min 1, max 3)', type: [String] })
   @IsArray()

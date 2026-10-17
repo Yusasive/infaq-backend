@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { mockDeep, DeepMockProxy } from 'vitest-mock-extended';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -132,7 +132,7 @@ describe('AdminService.adjustRaisedAmount', () => {
 
       await service.adjustRaisedAmount(CAMPAIGN_ID, 1_000, 'Test adjustment entry', ACTOR_ID);
 
-      expect(capturedData.gatewayReference).toMatch(/^ADMIN_ADJ_\d+_[a-z0-9]+$/i);
+      expect(capturedData.gatewayReference).toMatch(/^ADMIN_ADJ_[a-z0-9]+$/i);
     });
 
     it('sets donorId to null (not linked to any user account)', async () => {
@@ -221,7 +221,8 @@ describe('AdminService.adjustRaisedAmount', () => {
         ACTOR_ID,
       );
 
-      expect(redis.del).toHaveBeenCalledWith(`campaign:${CAMPAIGN_SLUG}`);
+      // Keyed by slug under campaign:stats: — the key GET /campaigns/:slug actually caches.
+      expect(redis.del).toHaveBeenCalledWith(`campaign:stats:${CAMPAIGN_SLUG}`);
     });
 
     it('invalidates the platform stats cache after adjustment', async () => {
@@ -250,17 +251,34 @@ describe('AdminService.adjustRaisedAmount', () => {
       expect(redis.del).toHaveBeenCalledWith('admin:dashboard:stats');
     });
 
-    it('invalidates donation list cache for the campaign', async () => {
+    it('invalidates the public campaign list cache', async () => {
       prisma.campaign.findUnique.mockResolvedValue(liveCampaign);
 
       await service.adjustRaisedAmount(
         CAMPAIGN_ID,
         1_000,
-        'Checking donation cache clearing',
+        'Checking list cache clearing',
         ACTOR_ID,
       );
 
-      expect(redis.del).toHaveBeenCalledWith(`campaign:donations:${CAMPAIGN_ID}:*`);
+      expect(redis.delPattern).toHaveBeenCalledWith('campaign:list:*');
+    });
+
+    it('gives two adjustments made in the same millisecond distinct references', async () => {
+      prisma.campaign.findUnique.mockResolvedValue(liveCampaign);
+      const refs: string[] = [];
+      prisma.donation.create.mockImplementation(((args: any) => {
+        refs.push(args.data.gatewayReference);
+        return Promise.resolve({ id: `don_${refs.length}`, ...args.data });
+      }) as any);
+      const now = Date.now();
+      const spy = vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      await service.adjustRaisedAmount(CAMPAIGN_ID, 1_000, 'First same-ms adjustment', ACTOR_ID);
+      await service.adjustRaisedAmount(CAMPAIGN_ID, 1_000, 'Second same-ms adjustment', ACTOR_ID);
+      spy.mockRestore();
+
+      expect(refs[0]).not.toBe(refs[1]);
     });
   });
 
