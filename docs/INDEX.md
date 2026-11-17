@@ -33,6 +33,7 @@ Refresh tokens are stored in an `HttpOnly` cookie named `refresh_token`.
 | [kyc.md](./kyc.md)                                     | KYC tier system, submission, admin review     |
 | [tickets.md](./tickets.md)                             | Support tickets & refund requests             |
 | [contact.md](./contact.md)                             | Contact us form, admin inbox & reply          |
+| [admin-messages.md](./admin-messages.md)               | Admin emails to users & audiences, history    |
 | [audit-logs.md](./audit-logs.md)                       | Activity log, system-wide admin audit trail   |
 | [blog.md](./blog.md)                                   | Blog posts, categories, tags, comments        |
 

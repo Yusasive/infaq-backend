@@ -230,6 +230,13 @@ enum AuditStatus {
 
 // ─── Models ───────────────────────────────────────────────────────────────────
 
+enum AdminMessageAudience {
+  SELECTED
+  ALL_USERS
+  DONORS
+  CAMPAIGNERS
+}
+
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
@@ -269,6 +276,7 @@ model User {
   supportTickets          SupportTicket[]
   ticketResolutions       SupportTicket[]          @relation("TicketResolver")
   contactReplies          ContactMessage[]         @relation("ContactReplier")
+  adminMessagesSent       AdminMessage[]           @relation("AdminMessageSender")
   auditLogs               AuditLog[]
   blogPosts               BlogPost[]               @relation("BlogPostAuthor")
   blogComments            BlogComment[]            @relation("BlogCommentAuthor")
@@ -893,4 +901,21 @@ model BlogSubscriber {
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([status])
+}
+
+// Emails an admin sent to users through the platform. The body is stored as plain text;
+// per-recipient delivery is handled by the email queue, so only the recipient count is kept.
+model AdminMessage {
+  id             String                   @id @default(cuid())
+  subject        String
+  body           String
+  audience       AdminMessageAudience
+  recipientCount Int
+  sentById       String
+  createdAt      DateTime                 @default(now())
+
+  sentBy User @relation("AdminMessageSender", fields: [sentById], references: [id])
+
+  @@index([createdAt])
+  @@index([sentById])
 }

@@ -42,7 +42,7 @@ RUN npm install -g prisma@5
 
 COPY --from=builder /app/apps/api/dist       ./apps/api/dist
 COPY --from=builder /app/apps/api/prisma     ./apps/api/prisma
-COPY --from=builder /app/apps/api/infaq.jpg  ./apps/api/infaq.jpg
+COPY --from=builder /app/apps/api/infaq-logo.png  ./apps/api/infaq-logo.png
 COPY --from=builder /app/packages/types/dist ./packages/types/dist
 
 # Generate the Prisma client directly into the production node_modules.

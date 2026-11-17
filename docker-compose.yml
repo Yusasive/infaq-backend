@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: infaq_secret
       POSTGRES_DB: infaq
     ports:
-      - '5435:5432'
+      - '5437:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -38,7 +38,7 @@ services:
     restart: unless-stopped
     command: redis-server --appendonly yes
     ports:
-      - '6381:6379'
+      - '6382:6379'
     volumes:
       - redis_data:/data
     healthcheck:
@@ -52,8 +52,8 @@ services:
     container_name: infaq_mailpit
     restart: unless-stopped
     ports:
-      - '1025:1025'  # SMTP — matches SMTP_HOST=localhost SMTP_PORT=1025 in .env
-      - '8025:8025'  # Web inbox — open http://localhost:8025 to read emails
+      - '1026:1025'  # SMTP — matches SMTP_HOST=localhost SMTP_PORT=1026 in .env
+      - '8026:8025'  # Web inbox — open http://localhost:8026 to read emails
 
 volumes:
   postgres_data:

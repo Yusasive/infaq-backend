@@ -67,7 +67,7 @@ export class EmailProcessor extends WorkerHost {
     }
 
     // process.cwd() = apps/api/ in both dev (nest start) and the container (WORKDIR /app/apps/api)
-    const logoPath = path.join(process.cwd(), 'infaq.jpg');
+    const logoPath = path.join(process.cwd(), 'infaq-logo.png');
     try {
       this.logoBuffer = fs.readFileSync(logoPath);
     } catch {
@@ -89,7 +89,7 @@ export class EmailProcessor extends WorkerHost {
         subject,
         html,
         attachments: this.logoBuffer
-          ? [{ filename: 'infaq.jpg', content: this.logoBuffer, cid: 'infaq-logo' }]
+          ? [{ filename: 'infaq-logo.png', content: this.logoBuffer, cid: 'infaq-logo' }]
           : [],
       });
       this.logger.log(`Email sent: ${type} → ${to}`);
@@ -113,7 +113,6 @@ export class EmailProcessor extends WorkerHost {
     const { heading, greeting, paragraphs = [], infoRows = [], cta, note, isAdmin = false } = opts;
 
     const primaryGreen = '#2D6A4F';
-    const darkGreen = '#1B4332';
     const lightGreenBg = '#F0FDF4';
     const lightGreenBorder = '#D1FAE5';
 
@@ -122,80 +121,84 @@ export class EmailProcessor extends WorkerHost {
     const lightAmberBg = '#FFFBEB';
     const lightAmberBorder = '#FDE68A';
 
-    const headerBgStart = isAdmin ? darkAmber : darkGreen;
-    const headerBgEnd = isAdmin ? primaryAmber : primaryGreen;
+    // The logo is dark green on transparent, so the header must be light.
+    const headerBg = isAdmin ? lightAmberBg : '#FFFFFF';
     const ctaColor = cta?.color ?? (isAdmin ? primaryAmber : primaryGreen);
-    const topBorderColor = isAdmin ? primaryAmber : primaryGreen;
+    const accent = isAdmin ? primaryAmber : primaryGreen;
     const infoBg = isAdmin ? lightAmberBg : lightGreenBg;
     const infoBorder = isAdmin ? lightAmberBorder : lightGreenBorder;
 
+    const font = `'Segoe UI',Roboto,Helvetica,Arial,sans-serif`;
+
     const adminBadgeHtml = isAdmin
-      ? `<div style="margin-bottom:12px;">
-           <span style="display:inline-block; background:rgba(255,255,255,0.18); color:#FEF3C7; font-size:10px; font-weight:700; letter-spacing:1.2px; text-transform:uppercase; padding:4px 14px; border-radius:100px;">
-             ADMIN NOTIFICATION
+      ? `<div style="margin:0 0 14px;">
+           <span style="display:inline-block; background-color:#FEF3C7; border:1px solid ${lightAmberBorder}; color:${darkAmber}; font-size:10px; font-weight:700; letter-spacing:1.4px; text-transform:uppercase; padding:5px 14px; border-radius:100px;">
+             Admin notification
            </span>
          </div>`
       : '';
 
     const greetingHtml = greeting
-      ? `<p style="margin:0 0 18px; font-size:16px; color:#374151; font-weight:500; line-height:1.5;">${greeting}</p>`
+      ? `<p style="margin:0 0 20px; font-size:16px; color:#111827; font-weight:600; line-height:1.5;">${greeting}</p>`
       : '';
 
     const paragraphsHtml = paragraphs
       .map(
         (p) =>
-          `<p style="margin:0 0 16px; font-size:15px; color:#374151; line-height:1.75;">${p}</p>`,
+          `<p style="margin:0 0 18px; font-size:16px; color:#374151; line-height:1.7;">${p}</p>`,
       )
       .join('');
 
+    // Short values sit beside their label; long ones (messages, reasons) stack beneath it so
+    // they get the full width instead of a narrow right-hand column.
     const infoTableHtml =
       infoRows.length > 0
         ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation"
-              style="border-radius:12px; overflow:hidden; margin:24px 0; border:1px solid ${infoBorder};">
-            <tr>
-              <td style="background:${infoBg}; padding:4px 0;">
-                ${infoRows
-                  .map(
-                    (row, i) => `
-                  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
-                    <tr>
-                      <td style="padding:12px 20px; ${i > 0 ? `border-top:1px solid ${infoBorder};` : ''}">
-                        <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation">
-                          <tr>
-                            <td style="width:38%; vertical-align:top;">
-                              <span style="font-size:11px; font-weight:700; color:#6B7280; text-transform:uppercase; letter-spacing:0.6px;">${row.label}</span>
-                            </td>
-                            <td style="vertical-align:top; text-align:right;">
-                              <span style="font-size:14px; font-weight:600; color:#111827;">${row.value}</span>
-                            </td>
-                          </tr>
-                        </table>
-                      </td>
-                    </tr>
-                  </table>`,
-                  )
-                  .join('')}
-              </td>
-            </tr>
+              style="margin:26px 0; background-color:${infoBg}; border:1px solid ${infoBorder}; border-left:4px solid ${accent}; border-radius:10px;">
+            ${infoRows
+              .map((row, i) => {
+                const border = i > 0 ? `border-top:1px solid ${infoBorder};` : '';
+                const label = `<span style="font-size:11px; font-weight:700; color:#6B7280; text-transform:uppercase; letter-spacing:0.7px;">${row.label}</span>`;
+                const value = `<span style="font-size:15px; font-weight:600; color:#111827; line-height:1.55;">${row.value}</span>`;
+                const stacked = row.value.length > 36 || row.value.includes('\n');
+                return stacked
+                  ? `<tr><td style="padding:14px 20px; ${border}">${label}<div style="margin-top:6px;">${value}</div></td></tr>`
+                  : `<tr><td style="padding:14px 20px; ${border}">
+                      <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation"><tr>
+                        <td style="vertical-align:top; padding-right:12px;">${label}</td>
+                        <td style="vertical-align:top; text-align:right;">${value}</td>
+                      </tr></table>
+                    </td></tr>`;
+              })
+              .join('')}
           </table>`
         : '';
 
     const ctaHtml = cta
-      ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:28px 0 8px;">
+      ? `<table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="margin:30px 0 6px;">
           <tr>
             <td align="center">
-              <a href="${cta.url}"
-                 style="display:inline-block; background:${ctaColor}; color:#FFFFFF; font-size:15px; font-weight:700; text-decoration:none; padding:15px 40px; border-radius:10px; letter-spacing:0.2px; line-height:1;">
-                ${cta.label}
-              </a>
+              <table cellpadding="0" cellspacing="0" border="0" role="presentation"><tr>
+                <td align="center" bgcolor="${ctaColor}" style="background-color:${ctaColor}; border-radius:10px;">
+                  <a href="${cta.url}" class="btn"
+                     style="display:inline-block; font-family:${font}; font-size:16px; font-weight:700; color:#FFFFFF; text-decoration:none; padding:16px 44px; border-radius:10px; line-height:1;">${cta.label}</a>
+                </td>
+              </tr></table>
+              <p style="margin:16px 0 0; font-size:12px; color:#6B7280; line-height:1.6; word-break:break-all;">
+                Button not working? Copy this link into your browser:<br>
+                <a href="${cta.url}" style="color:${accent}; text-decoration:underline;">${cta.url}</a>
+              </p>
             </td>
           </tr>
         </table>`
       : '';
 
     const noteHtml = note
-      ? `<p style="margin:24px 0 0; font-size:12px; color:#9CA3AF; line-height:1.6; text-align:center;">${note}</p>`
+      ? `<p style="margin:26px 0 0; padding-top:20px; border-top:1px solid #F3F4F6; font-size:13px; color:#6B7280; line-height:1.65; text-align:center;">${note}</p>`
       : '';
+
+    // Hidden inbox-preview text; the trailing padding stops clients pulling in body copy.
+    const preheader = `${heading}${'&nbsp;&zwnj;'.repeat(40)}`;
 
     return `<!DOCTYPE html>
 <html lang="en">
@@ -203,52 +206,52 @@ export class EmailProcessor extends WorkerHost {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="color-scheme" content="light" />
+  <meta name="supported-color-schemes" content="light" />
   <title>${heading}</title>
   <!--[if mso]>
   <noscript>
     <xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml>
   </noscript>
   <![endif]-->
+  <style>
+    @media only screen and (max-width:620px) {
+      .outer { padding:16px 8px !important; }
+      .px { padding-left:24px !important; padding-right:24px !important; }
+      .h1 { font-size:22px !important; }
+      .btn { display:block !important; padding:16px 20px !important; }
+    }
+  </style>
 </head>
-<body style="margin:0; padding:0; background-color:#EFF6EE; font-family:'Segoe UI',Arial,Helvetica,sans-serif; -webkit-font-smoothing:antialiased; mso-line-height-rule:exactly;">
-  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="background-color:#EFF6EE;">
+<body style="margin:0; padding:0; background-color:#F1F5F2; font-family:${font}; -webkit-font-smoothing:antialiased; -webkit-text-size-adjust:100%; mso-line-height-rule:exactly;">
+  <div style="display:none; max-height:0; overflow:hidden; mso-hide:all; font-size:1px; line-height:1px; color:#F1F5F2; opacity:0;">${preheader}</div>
+  <table width="100%" cellpadding="0" cellspacing="0" border="0" role="presentation" style="background-color:#F1F5F2;">
     <tr>
-      <td align="center" style="padding:40px 16px;">
+      <td align="center" class="outer" style="padding:36px 16px;">
 
-        <!-- ── Email card ─────────────────────────────────────── -->
         <table width="600" cellpadding="0" cellspacing="0" border="0" role="presentation"
-               style="max-width:600px; width:100%;">
+               style="max-width:600px; width:100%; background-color:#FFFFFF; border:1px solid #E2E8E4; border-radius:16px; overflow:hidden;">
 
-          <!-- ── Header ──────────────────────────────────────── -->
+          <!-- Header -->
           <tr>
-            <td style="background:linear-gradient(135deg, ${headerBgStart} 0%, ${headerBgEnd} 100%); padding:36px 48px 30px; text-align:center; border-radius:20px 20px 0 0;">
+            <td class="px" bgcolor="${headerBg}" align="center"
+                style="background-color:${headerBg}; padding:32px 48px 28px; text-align:center;">
               ${adminBadgeHtml}
               <a href="https://infaq.ng" style="text-decoration:none; display:inline-block;">
-                <img src="cid:infaq-logo" alt="infaq.ng" width="160"
-                     style="display:block; width:160px; height:auto; border:0; margin:0 auto;" />
+                <img src="cid:infaq-logo" alt="infaq.ng" width="200"
+                     style="display:block; width:200px; max-width:100%; height:auto; border:0; margin:0 auto;" />
               </a>
-              <p style="margin:10px 0 0; font-size:11px; color:rgba(255,255,255,0.6); letter-spacing:1px; text-transform:uppercase; font-weight:500;">
-                Shariah-Compliant Giving
-              </p>
             </td>
           </tr>
-
-          <!-- ── Accent bar ────────────────────────────────────── -->
           <tr>
-            <td style="background:${topBorderColor}; height:4px; font-size:0; line-height:0;">&nbsp;</td>
+            <td bgcolor="${accent}" style="background-color:${accent}; height:4px; font-size:0; line-height:0;">&nbsp;</td>
           </tr>
 
-          <!-- ── Heading ───────────────────────────────────────── -->
+          <!-- Content -->
           <tr>
-            <td style="background:#FFFFFF; padding:36px 48px 0;">
-              <h1 style="margin:0 0 18px; font-size:22px; font-weight:700; color:#111827; line-height:1.3; letter-spacing:-0.3px;">${heading}</h1>
+            <td class="px" style="padding:38px 48px 36px;">
+              <h1 class="h1" style="margin:0 0 20px; font-size:24px; font-weight:700; color:#111827; line-height:1.3; letter-spacing:-0.3px;">${heading}</h1>
               ${greetingHtml}
-            </td>
-          </tr>
-
-          <!-- ── Body ─────────────────────────────────────────── -->
-          <tr>
-            <td style="background:#FFFFFF; padding:0 48px;">
               ${paragraphsHtml}
               ${infoTableHtml}
               ${ctaHtml}
@@ -256,37 +259,25 @@ export class EmailProcessor extends WorkerHost {
             </td>
           </tr>
 
-          <!-- ── Spacer ────────────────────────────────────────── -->
+          <!-- Footer -->
           <tr>
-            <td style="background:#FFFFFF; padding:20px 48px 0;">
-              <div style="border-top:1px solid #E5E7EB; font-size:0; line-height:0;">&nbsp;</div>
-            </td>
-          </tr>
-
-          <!-- ── Footer ────────────────────────────────────────── -->
-          <tr>
-            <td style="background:#FFFFFF; padding:20px 48px 32px; border-radius:0 0 20px 20px; text-align:center;">
-              <p style="margin:0 0 6px; font-size:12px; color:#9CA3AF;">
-                &copy; ${new Date().getFullYear()} <strong style="color:#6B7280;">infaq.ng</strong> &middot; Shariah-Compliant Giving Platform
+            <td class="px" bgcolor="#F8FAF9" style="background-color:#F8FAF9; border-top:1px solid #E5E7EB; padding:24px 48px 26px; text-align:center;">
+              <p style="margin:0 0 8px; font-size:13px; color:#374151; font-weight:600;">
+                <a href="https://infaq.ng" style="color:${accent}; text-decoration:none;">infaq.ng</a>
+                <span style="color:#9CA3AF;">&nbsp;&middot;&nbsp;</span>
+                <span style="color:#6B7280; font-weight:500;">Shariah-Compliant Giving Platform</span>
               </p>
-              <p style="margin:0; font-size:11px; color:#D1D5DB; line-height:1.7;">
-                This email was sent to you as a registered user of infaq.ng.<br>
-                If you received this in error, you may safely disregard it.
+              <p style="margin:0 0 8px; font-size:12px; color:#6B7280; line-height:1.7;">
+                You received this email because you have an account on infaq.ng.<br>
+                If it reached you in error, you can safely ignore it.
               </p>
-            </td>
-          </tr>
-
-          <!-- ── Bottom gutter ─────────────────────────────────── -->
-          <tr>
-            <td style="padding:24px 0; text-align:center;">
-              <p style="margin:0; font-size:11px; color:#A7B5A7;">
-                infaq.ng &middot; Lagos, Nigeria
+              <p style="margin:0; font-size:12px; color:#9CA3AF;">
+                &copy; ${new Date().getFullYear()} infaq.ng &middot; Kano, Nigeria
               </p>
             </td>
           </tr>
 
         </table>
-        <!-- ── /Email card ─────────────────────────────────────── -->
 
       </td>
     </tr>
@@ -730,6 +721,21 @@ export class EmailProcessor extends WorkerHost {
             ],
             infoRows: [{ label: 'Your original subject', value: p.subject }],
             cta: { label: 'Visit infaq.ng', url: 'https://infaq.ng' },
+          }),
+        };
+
+      case EmailJobType.ADMIN_MESSAGE:
+        return {
+          subject: p.subject,
+          html: this.buildEmail({
+            heading: p.subject,
+            greeting: p.name ? `As-salamu Alaykum, ${p.name}.` : 'As-salamu Alaykum,',
+            // Body is plain text (already HTML-escaped above); blank lines separate paragraphs.
+            paragraphs: p.body
+              .split(/\n{2,}/)
+              .map((para) => para.trim().replace(/\n/g, '<br/>'))
+              .filter(Boolean),
+            note: `This message was sent to you by the infaq.ng team.`,
           }),
         };
 
