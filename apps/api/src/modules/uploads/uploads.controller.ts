@@ -1,18 +1,27 @@
 import {
   Controller,
+  Get,
   Post,
   Body,
+  Query,
+  Req,
+  Res,
   UseGuards,
   ForbiddenException,
   BadRequestException,
+  UnauthorizedException,
+  BadGatewayException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse } from '@nestjs/swagger';
+import { Request, Response } from 'express';
+import { ApiTags, ApiOperation, ApiBearerAuth, ApiOkResponse, ApiQuery } from '@nestjs/swagger';
 import { IsIn, IsOptional, IsString } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 import { CloudinaryService } from '../../common/services/cloudinary.service';
 import { PrismaService } from '../../common/services/prisma.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
+import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { isAdminRole } from '../../common/utils/role.util';
 import { JwtPayload } from '@infaq/types';
@@ -26,11 +35,21 @@ class SignedUrlRequestDto {
   @IsOptional()
   @IsString()
   campaignId?: string;
+
+  @ApiProperty({ enum: ['image', 'raw'], required: false })
+  @IsOptional()
+  @IsIn(['image', 'raw'])
+  resourceType?: 'image' | 'raw';
 }
+
+const PUBLIC_DOCUMENT_FOLDER_PREFIXES = [
+  'campaigns/documents',
+  'organizations/documents',
+  'infaq_documents',
+];
 
 @ApiTags('Uploads')
 @Controller('uploads')
-@UseGuards(JwtAuthGuard)
 export class UploadsController {
   constructor(
     private readonly cloudinary: CloudinaryService,
@@ -38,6 +57,7 @@ export class UploadsController {
   ) {}
 
   @Post('signed-url')
+  @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('access-token')
   @ApiOperation({ summary: 'Generate a Cloudinary signed upload URL' })
   @ApiOkResponse({
@@ -68,13 +88,71 @@ export class UploadsController {
       blog: 'blog/images',
     };
 
-    return this.cloudinary.generateSignedUploadUrl(
-      folderMap[dto.type],
-      undefined,
-      dto.type === 'kyc' || dto.type === 'document' || dto.type === 'org-document'
-        ? 'raw'
-        : 'image',
+    const isDocumentType =
+      dto.type === 'kyc' || dto.type === 'document' || dto.type === 'org-document';
+    const resourceType = isDocumentType ? (dto.resourceType ?? 'raw') : 'image';
+
+    return this.cloudinary.generateSignedUploadUrl(folderMap[dto.type], undefined, resourceType);
+  }
+
+  @Public()
+  @UseGuards(OptionalJwtAuthGuard)
+  @Get('view')
+  @ApiOperation({
+    summary:
+      'Stream a Cloudinary document inline using a signed download URL (bypasses Cloudinary public PDF delivery restrictions)',
+  })
+  @ApiQuery({ name: 'url', required: true, description: 'Full Cloudinary asset URL' })
+  async viewDocument(
+    @Query('url') url: string | undefined,
+    @Req() req: Request & { user?: JwtPayload | null },
+    @Res() res: Response,
+  ) {
+    if (!url) {
+      throw new BadRequestException('Document URL is required');
+    }
+
+    const asset = this.cloudinary.parseAssetUrl(url);
+    if (!asset) {
+      throw new BadRequestException('Invalid Cloudinary document URL');
+    }
+
+    const isKycAsset = asset.folderPath === 'kyc' || asset.folderPath.startsWith('kyc/');
+    const isAllowedPublicDoc = PUBLIC_DOCUMENT_FOLDER_PREFIXES.some(
+      (prefix) => asset.folderPath === prefix || asset.folderPath.startsWith(`${prefix}/`),
     );
+
+    if (isKycAsset) {
+      const user = req.user;
+      if (!user) {
+        throw new UnauthorizedException('Authentication required to view KYC documents');
+      }
+      if (!isAdminRole(user.role)) {
+        const ownsDocument = await this.prisma.kycSubmission.findFirst({
+          where: {
+            userId: user.sub,
+            documentUrls: { has: url },
+          },
+          select: { id: true },
+        });
+        if (!ownsDocument) {
+          throw new ForbiddenException('Insufficient permissions to view this KYC document');
+        }
+      }
+    } else if (!isAllowedPublicDoc) {
+      throw new ForbiddenException('Access to this asset is not allowed');
+    }
+
+    try {
+      const { buffer, contentType, fileName } = await this.cloudinary.fetchSignedAsset(asset);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `inline; filename="${fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', isKycAsset ? 'private, no-store' : 'private, max-age=300');
+      res.send(buffer);
+    } catch {
+      throw new BadGatewayException('Failed to fetch document from storage');
+    }
   }
 
   // Authorization here depends on the request body's `type`/`campaignId`, not just
