@@ -80,3 +80,21 @@ variable "acm_certificate_arn" {
   type        = string
   default     = ""
 }
+
+variable "ecs_max_capacity" {
+  description = "Maximum number of ECS Fargate tasks for auto-scaling"
+  type        = number
+  default     = 6
+}
+
+variable "db_max_allocated_storage" {
+  description = "Maximum storage (GiB) for RDS storage autoscaling"
+  type        = number
+  default     = 100
+}
+
+variable "alert_email" {
+  description = "Optional email address subscribed to the CloudWatch operational alerts SNS topic"
+  type        = string
+  default     = ""
+}

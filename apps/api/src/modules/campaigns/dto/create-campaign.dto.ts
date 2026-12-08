@@ -175,4 +175,25 @@ export class CreateCampaignDto {
   @ArrayMaxSize(3)
   @IsString({ each: true })
   coverImages: string[];
+
+  @ApiPropertyOptional({
+    default: false,
+    example: true,
+    description: 'Marks the campaign as part of the Raise for Ramadan collection',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isRamadan?: boolean;
+
+  @ApiPropertyOptional({
+    type: [String],
+    example: ['ramadan', 'iftar', 'zakat'],
+    description: 'Optional discovery tags (max 10, lowercase normalized)',
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(10)
+  @IsString({ each: true })
+  @MaxLength(40, { each: true })
+  tags?: string[];
 }

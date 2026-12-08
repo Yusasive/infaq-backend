@@ -11,13 +11,16 @@ environment  = "production"
 vpc_cidr     = "10.0.0.0/16"
 
 # Generate with: openssl rand -base64 32 | tr -d '+/=' | head -c 32
-db_password = "XybvYwslWaOhrwhq"
+db_password = "REPLACE_WITH_STRONG_GENERATED_PASSWORD"
 
-# Production sizing
-fargate_cpu       = 512
-fargate_memory    = 1024
-desired_count     = 1
-db_instance_class = "db.t3.micro"
-redis_node_type   = "cache.t3.micro"
+# Production sizing (Ramadan-ready: >=2 ECS tasks + auto-scaling, Multi-AZ db.t3.small+)
+fargate_cpu              = 512
+fargate_memory           = 1024
+desired_count            = 2
+ecs_max_capacity         = 6
+db_instance_class        = "db.t3.small"
+db_max_allocated_storage = 100
+redis_node_type          = "cache.t3.micro"
 
 ses_from_email = "No Reply <support@infaq.ng>"
+alert_email    = "ops@infaq.ng"

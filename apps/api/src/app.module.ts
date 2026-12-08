@@ -24,6 +24,8 @@ import { AdminMessagesModule } from './modules/admin-messages/admin-messages.mod
 import { BlogModule } from './modules/blog/blog.module';
 import { PrismaService } from './common/services/prisma.service';
 import { RedisService } from './common/services/redis.service';
+import { RedisModule } from './common/services/redis.module';
+import { RedisThrottlerStorage } from './common/throttler/redis-throttler.storage';
 import { CorrelationIdMiddleware } from './common/middleware/correlation-id.middleware';
 import { JwtAuthGuard } from './modules/auth/guards/jwt-auth.guard';
 import { RolesGuard } from './modules/auth/guards/roles.guard';
@@ -38,6 +40,7 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
       envFilePath: ['.env.local', '.env'],
       cache: true,
     }),
+    RedisModule,
 
     // ── Structured logging ───────────────────────────────────────────────────
     // Overrides @nestjs/common's Logger globally (see main.ts's app.useLogger),
@@ -87,9 +90,11 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
     // Do NOT tighten the baselines below — that would rate-limit every unmarked route
     // in the app (e.g. GET /campaigns) down to whatever the strictest baseline is.
     ThrottlerModule.forRootAsync({
-      imports: [ConfigModule],
-      inject: [ConfigService],
-      useFactory: (_config: ConfigService) => ({
+      imports: [RedisModule],
+      inject: [RedisService],
+      useFactory: (redis: RedisService) => ({
+        // Distributed Redis-backed rate limiting so limits hold across multiple ECS tasks.
+        storage: new RedisThrottlerStorage(redis),
         throttlers: [
           { name: 'default', ttl: 60000, limit: 100 },
           { name: 'auth', ttl: 60000, limit: 100 },

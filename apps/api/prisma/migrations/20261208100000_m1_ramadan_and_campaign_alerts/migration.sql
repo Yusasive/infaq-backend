@@ -1,0 +1,13 @@
+-- AlterEnum
+ALTER TYPE "NotificationType" ADD VALUE IF NOT EXISTS 'CAMPAIGN_TARGET_REACHED';
+ALTER TYPE "NotificationType" ADD VALUE IF NOT EXISTS 'CAMPAIGN_CLOSED';
+ALTER TYPE "NotificationType" ADD VALUE IF NOT EXISTS 'TRANSFER_FAILED';
+
+-- AlterTable
+ALTER TABLE "Campaign"
+ADD COLUMN "isRamadan" BOOLEAN NOT NULL DEFAULT false,
+ADD COLUMN "tags" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
+ADD COLUMN "targetReachedAt" TIMESTAMP(3);
+
+-- CreateIndex
+CREATE INDEX "Campaign_isRamadan_idx" ON "Campaign"("isRamadan");

@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
+import * as Sentry from '@sentry/nestjs';
 import { Request, Response } from 'express';
 
 @Catch()
@@ -50,6 +51,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (statusCode >= 500) {
       this.logger.error(`[${request.method}] ${request.url} - ${statusCode}: ${message}${tag}`);
+      Sentry.captureException(exception, {
+        tags: {
+          method: request.method,
+          path: request.url,
+          ...(request.correlationId && { correlationId: request.correlationId }),
+        },
+        extra: { statusCode },
+      });
     } else {
       this.logger.warn(`[${request.method}] ${request.url} - ${statusCode}: ${message}${tag}`);
     }

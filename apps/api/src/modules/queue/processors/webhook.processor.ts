@@ -1,15 +1,23 @@
 import { Processor, WorkerHost, OnWorkerEvent, InjectQueue } from '@nestjs/bullmq';
 import { Logger, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Job, Queue } from 'bullmq';
-import { WebhookJob } from '@infaq/types';
+import { EmailJobType, WebhookJob } from '@infaq/types';
 import { PrismaService } from '../../../common/services/prisma.service';
 import { RedisService } from '../../../common/services/redis.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { QUEUE_NAMES } from '../queue.constants';
-import { CampaignStatus, DonationStatus, WithdrawalStatus, NotificationType } from '@prisma/client';
+import {
+  CampaignStatus,
+  DonationStatus,
+  WithdrawalStatus,
+  NotificationType,
+  UserRole,
+} from '@prisma/client';
 import { formatKoboToNaira } from '../../../common/utils/money.util';
 import { isCampaignAcceptingDonations } from '../../../common/utils/campaign.util';
 import { recordReachedMilestones } from '../../../common/utils/milestone.util';
+import { checkAndNotifyCampaignTargetReached } from '../../../common/utils/campaign-alerts.util';
 import { DlqJob } from './dlq.processor';
 
 @Injectable()
@@ -21,9 +29,14 @@ export class WebhookProcessor extends WorkerHost {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly notifications: NotificationsService,
+    private readonly config: ConfigService,
     @InjectQueue(QUEUE_NAMES.DLQ) private readonly dlqQueue: Queue<DlqJob>,
   ) {
     super();
+  }
+
+  private get appUrl(): string {
+    return this.config.get<string>('APP_URL', 'https://infaq.ng');
   }
 
   @OnWorkerEvent('failed')
@@ -105,7 +118,14 @@ export class WebhookProcessor extends WorkerHost {
       await this.redis.del(`campaign:stats:${campaign.slug}`);
     }
     await this.redis.del('platform:stats');
+    await this.redis.del('ramadan:stats');
     await recordReachedMilestones(this.prisma, donation.campaignId);
+    await checkAndNotifyCampaignTargetReached(
+      this.prisma,
+      this.notifications,
+      donation.campaignId,
+      this.appUrl,
+    );
   }
 
   // Synthesizes a Donation record directly from a webhook payload, mirroring
@@ -158,7 +178,14 @@ export class WebhookProcessor extends WorkerHost {
 
     await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.del('platform:stats');
+    await this.redis.del('ramadan:stats');
     await recordReachedMilestones(this.prisma, campaign.id);
+    await checkAndNotifyCampaignTargetReached(
+      this.prisma,
+      this.notifications,
+      campaign.id,
+      this.appUrl,
+    );
 
     await this.notifications.createNotification({
       userId: campaign.createdById,
@@ -200,7 +227,7 @@ export class WebhookProcessor extends WorkerHost {
 
     const campaign = await this.prisma.campaign.findUnique({
       where: { id: recurringPlan.campaignId },
-      select: { id: true, status: true, endDate: true },
+      select: { id: true, slug: true, status: true, endDate: true },
     });
     if (campaign) this.warnIfNotAccepting(campaign, reference, 'recurring subscription charge');
 
@@ -219,7 +246,16 @@ export class WebhookProcessor extends WorkerHost {
         recurringPlanId: recurringPlan.id,
       },
     });
+    if (campaign) await this.redis.del(`campaign:stats:${campaign.slug}`);
+    await this.redis.del('platform:stats');
+    await this.redis.del('ramadan:stats');
     await recordReachedMilestones(this.prisma, recurringPlan.campaignId);
+    await checkAndNotifyCampaignTargetReached(
+      this.prisma,
+      this.notifications,
+      recurringPlan.campaignId,
+      this.appUrl,
+    );
   }
 
   // The money has already moved by the time the webhook arrives, so the donation is still
@@ -254,12 +290,69 @@ export class WebhookProcessor extends WorkerHost {
     const transferCode = data['transfer_code'] as string;
     if (!transferCode) return;
 
+    const withdrawal = await this.prisma.withdrawal.findFirst({
+      where: { transferRef: transferCode },
+      include: {
+        campaign: { select: { id: true, title: true, slug: true } },
+      },
+    });
+
     await this.prisma.withdrawal.updateMany({
       where: { transferRef: transferCode },
       data: { status: WithdrawalStatus.FAILED },
     });
 
-    this.logger.error(`Transfer FAILED for transfer_code: ${transferCode}`);
-    // TODO: Alert SUPER_ADMIN via notification
+    const failureReason =
+      (typeof data['reason'] === 'string' && data['reason']) ||
+      (typeof data['message'] === 'string' && data['message']) ||
+      'Transfer failed at payment gateway';
+
+    this.logger.error(`Transfer FAILED for transfer_code: ${transferCode} (${failureReason})`);
+
+    const superAdmins =
+      (await this.prisma.user.findMany({
+        where: { role: UserRole.SUPER_ADMIN, deletedAt: null },
+        select: { id: true, email: true, firstName: true },
+      })) ?? [];
+
+    if (superAdmins.length === 0) return;
+
+    const amountFormatted = withdrawal ? formatKoboToNaira(withdrawal.amountKobo) : undefined;
+    const campaignTitle = withdrawal?.campaign?.title;
+    const dashboardUrl = `${this.appUrl.replace(/\/$/, '')}/admin/withdrawals`;
+
+    await Promise.all([
+      ...superAdmins.map((admin) =>
+        this.notifications.createNotification({
+          userId: admin.id,
+          type: NotificationType.TRANSFER_FAILED,
+          title: 'Paystack payout transfer failed',
+          body: campaignTitle
+            ? `Transfer ${transferCode} (${amountFormatted}) for "${campaignTitle}" failed: ${failureReason}`
+            : `Transfer ${transferCode} failed: ${failureReason}`,
+          metadata: {
+            transferCode,
+            withdrawalId: withdrawal?.id,
+            campaignId: withdrawal?.campaignId,
+            amountKobo: withdrawal?.amountKobo?.toString(),
+            reason: failureReason,
+          },
+        }),
+      ),
+      this.notifications.enqueueEmailBatch(
+        superAdmins.map((admin) => ({
+          type: EmailJobType.TRANSFER_FAILED,
+          to: admin.email,
+          payload: {
+            name: admin.firstName ?? 'Super Admin',
+            transferCode,
+            campaignTitle,
+            amount: amountFormatted,
+            reason: failureReason,
+            dashboardUrl,
+          },
+        })),
+      ),
+    ]);
   }
 }

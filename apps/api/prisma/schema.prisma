@@ -135,6 +135,9 @@ enum NotificationType {
   BLOG_COMMENT_REPLY
   BLOG_POST_SUBMITTED
   BLOG_POST_REVIEWED
+  CAMPAIGN_TARGET_REACHED
+  CAMPAIGN_CLOSED
+  TRANSFER_FAILED
 }
 
 enum CampaignerTier {
@@ -315,6 +318,9 @@ model Campaign {
   urgencyLevel       UrgencyLevel   @default(NORMAL)
   endDate            DateTime?
   coverImages        String[]
+  isRamadan          Boolean        @default(false)
+  tags               String[]       @default([])
+  targetReachedAt    DateTime?
   source             String         @default("USER")
 
   submittedById   String?
@@ -368,6 +374,7 @@ model Campaign {
 
   @@index([status])
   @@index([causeType])
+  @@index([isRamadan])
   @@index([slug])
   @@index([createdById])
   @@index([deletedAt])

@@ -1,5 +1,14 @@
-import { IsOptional, IsEnum, IsInt, Min, Max } from 'class-validator';
-import { Type } from 'class-transformer';
+import {
+  IsOptional,
+  IsEnum,
+  IsInt,
+  IsBoolean,
+  IsString,
+  MaxLength,
+  Min,
+  Max,
+} from 'class-validator';
+import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { CauseType, GivingType } from '@prisma/client';
 
@@ -19,6 +28,29 @@ export class QueryCampaignsDto {
   @IsOptional()
   @IsEnum(GivingType)
   givingType?: GivingType;
+
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'Filter to Ramadan campaigns (?isRamadan=true)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (value === true || value === 'true') return true;
+    if (value === false || value === 'false') return false;
+    return value;
+  })
+  @IsBoolean()
+  isRamadan?: boolean;
+
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Filter by campaign tag (e.g. iftar, ramadan)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value))
+  @IsString()
+  @MaxLength(40)
+  tag?: string;
 
   @ApiPropertyOptional({ enum: CampaignSortBy, default: 'recent' })
   @IsOptional()
