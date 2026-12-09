@@ -25,6 +25,9 @@ const HIGH_PRIORITY_TYPES = new Set([
   EmailJobType.EMAIL_VERIFICATION,
   EmailJobType.PASSWORD_RESET,
   EmailJobType.WITHDRAWAL_REQUESTED,
+  EmailJobType.CAMPAIGN_TARGET_REACHED,
+  EmailJobType.CAMPAIGN_CLOSED,
+  EmailJobType.TRANSFER_FAILED,
 ]);
 
 // Global defaults returned when the user has no explicit preference row

@@ -18,6 +18,7 @@ import {
 import * as bcrypt from 'bcryptjs';
 import { createId } from '@paralleldrive/cuid2';
 import { recordReachedMilestones } from '../../common/utils/milestone.util';
+import { checkAndNotifyCampaignTargetReached } from '../../common/utils/campaign-alerts.util';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
@@ -627,7 +628,14 @@ export class AdminService {
     if (campaign) {
       await this.redis.del(`campaign:stats:${campaign.slug}`);
     }
+    await this.redis.del('ramadan:stats');
     await recordReachedMilestones(this.prisma, campaignId);
+    await checkAndNotifyCampaignTargetReached(
+      this.prisma,
+      this.notifications,
+      campaignId,
+      this.config.get<string>('APP_URL', 'https://infaq.ng'),
+    );
   }
 
   // Recipients are this campaign's own signed-in donors plus anyone who explicitly followed

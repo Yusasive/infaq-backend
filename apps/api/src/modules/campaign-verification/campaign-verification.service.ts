@@ -917,6 +917,7 @@ export class CampaignVerificationService {
       this.redis.del('causes:stats'),
       this.redis.del('admin:dashboard:stats'),
       this.redis.del('platform:stats'),
+      this.redis.del('ramadan:stats'),
     ]);
   }
 
@@ -1021,7 +1022,7 @@ export class CampaignVerificationService {
         });
         break;
 
-      case CampaignStatus.COMPLETED:
+      case CampaignStatus.COMPLETED: {
         await this.notifications.createNotification({
           userId: campaignerId,
           type: NotificationType.SYSTEM,
@@ -1029,7 +1030,54 @@ export class CampaignVerificationService {
           body: `Your campaign "${original.title}" reached its end date and is no longer accepting donations. Contact an administrator if you need the deadline extended.`,
           metadata: { campaignId: original.id, campaignSlug: original.slug },
         });
+
+        // Alert all active admins when a campaign closes/completes (INF-107)
+        const admins =
+          (await this.prisma.user.findMany({
+            where: {
+              role: { in: ['ADMIN', 'SUPER_ADMIN'] },
+              deletedAt: null,
+            },
+            select: { id: true, email: true, firstName: true },
+          })) ?? [];
+        const adminDashboardUrl = `${this.config.get<string>('APP_URL', 'https://infaq.ng').replace(/\/$/, '')}/admin/campaigns/${original.id}`;
+        const closeReason =
+          options.note ??
+          (options.system
+            ? 'Campaign reached its end date and was automatically closed'
+            : 'Campaign was marked as completed');
+
+        if (admins.length > 0) {
+          await Promise.all([
+            ...admins.map((admin) =>
+              this.notifications.createNotification({
+                userId: admin.id,
+                type: NotificationType.CAMPAIGN_CLOSED,
+                title: 'Campaign closed',
+                body: `"${original.title}" has been marked as COMPLETED. ${closeReason}`,
+                metadata: {
+                  campaignId: original.id,
+                  campaignSlug: original.slug,
+                  reason: closeReason,
+                },
+              }),
+            ),
+            this.notifications.enqueueEmailBatch(
+              admins.map((admin) => ({
+                type: EmailJobType.CAMPAIGN_CLOSED,
+                to: admin.email,
+                payload: {
+                  name: admin.firstName ?? 'Admin',
+                  campaignTitle: original.title,
+                  reason: closeReason,
+                  dashboardUrl: adminDashboardUrl,
+                },
+              })),
+            ),
+          ]);
+        }
         break;
+      }
     }
   }
 }

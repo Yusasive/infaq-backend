@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { mockDeep, DeepMockProxy } from 'vitest-mock-extended';
+import { ConfigService } from '@nestjs/config';
 import { Job, Queue } from 'bullmq';
-import { DonationStatus, WithdrawalStatus } from '@prisma/client';
+import { DonationStatus, NotificationType, WithdrawalStatus } from '@prisma/client';
+import { EmailJobType } from '@infaq/types';
 
 import { WebhookProcessor } from '../webhook.processor';
 import { PrismaService } from '../../../../common/services/prisma.service';
@@ -29,10 +31,15 @@ describe('WebhookProcessor', () => {
     (redis.del as any).mockResolvedValue(undefined);
     notifications.createNotification.mockResolvedValue(undefined as any);
 
+    const config = {
+      get: (_key: string, fallback?: string) => fallback ?? 'https://infaq.ng',
+    } as unknown as ConfigService;
+
     processor = new WebhookProcessor(
       prisma as any,
       redis,
       notifications,
+      config,
       mockDeep<Queue<DlqJob>>() as any,
     );
   });
@@ -307,13 +314,42 @@ describe('WebhookProcessor', () => {
   });
 
   describe('transfer.failed', () => {
-    it('marks the matching withdrawal FAILED', async () => {
-      await processor.process(fakeJob('transfer.failed', { transfer_code: 'TRF_2' }));
+    it('marks the matching withdrawal FAILED and alerts SUPER_ADMINs', async () => {
+      prisma.withdrawal.findFirst.mockResolvedValue({
+        id: 'wd_1',
+        campaignId: 'cmp_1',
+        amountKobo: 2_500_000n,
+        campaign: { id: 'cmp_1', title: 'Ramadan Relief', slug: 'ramadan-relief' },
+      } as any);
+      prisma.user.findMany.mockResolvedValue([
+        { id: 'sa_1', email: 'super@infaq.ng', firstName: 'Yusuf' },
+      ] as any);
+
+      await processor.process(
+        fakeJob('transfer.failed', { transfer_code: 'TRF_2', reason: 'Insufficient balance' }),
+      );
 
       expect(prisma.withdrawal.updateMany).toHaveBeenCalledWith({
         where: { transferRef: 'TRF_2' },
         data: { status: WithdrawalStatus.FAILED },
       });
+      expect(notifications.createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'sa_1',
+          type: NotificationType.TRANSFER_FAILED,
+          metadata: expect.objectContaining({
+            transferCode: 'TRF_2',
+            withdrawalId: 'wd_1',
+            reason: 'Insufficient balance',
+          }),
+        }),
+      );
+      expect(notifications.enqueueEmailBatch).toHaveBeenCalledWith([
+        expect.objectContaining({
+          type: EmailJobType.TRANSFER_FAILED,
+          to: 'super@infaq.ng',
+        }),
+      ]);
     });
   });
 });

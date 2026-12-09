@@ -30,6 +30,7 @@ import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { isCampaignAcceptingDonations } from '../../common/utils/campaign.util';
 import { recordReachedMilestones } from '../../common/utils/milestone.util';
+import { checkAndNotifyCampaignTargetReached } from '../../common/utils/campaign-alerts.util';
 
 @Injectable()
 export class DonationsService {
@@ -223,7 +224,14 @@ export class DonationsService {
     await this.redis.delPattern(`campaign:list:*`);
     await recordReachedMilestones(this.prisma, donation.campaignId);
     await this.redis.del('platform:stats');
+    await this.redis.del('ramadan:stats');
     await this.redis.del('admin:dashboard:stats');
+    await checkAndNotifyCampaignTargetReached(
+      this.prisma,
+      this.notifications,
+      donation.campaignId,
+      this.config.get<string>('APP_URL', 'https://infaq.ng'),
+    );
 
     // Enqueue receipt — parallelise the two lookups instead of chaining them
     const [donorUser, campaign] = await Promise.all([

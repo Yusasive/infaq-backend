@@ -73,6 +73,9 @@ const PUBLIC_CAMPAIGN_SELECT = {
   urgencyLevel: true,
   endDate: true,
   coverImages: true,
+  isRamadan: true,
+  tags: true,
+  targetReachedAt: true,
   verifiedAt: true,
   donationAccountNumber: true,
   donationAccountBank: true,
@@ -101,7 +104,15 @@ export class CampaignsService {
   // ── Public: List live campaigns ───────────────────────────────────────────
 
   async findAll(query: QueryCampaignsDto) {
-    const { page = 1, limit = 12, causeType, givingType, sort = CampaignSortBy.RECENT } = query;
+    const {
+      page = 1,
+      limit = 12,
+      causeType,
+      givingType,
+      isRamadan,
+      tag,
+      sort = CampaignSortBy.RECENT,
+    } = query;
 
     // Cache by filter hash
     const filterHash = createHash('md5').update(JSON.stringify(query)).digest('hex');
@@ -114,6 +125,8 @@ export class CampaignsService {
       deletedAt: null,
       ...(causeType && { causeType }),
       ...(givingType && { givingType }),
+      ...(isRamadan !== undefined && { isRamadan }),
+      ...(tag && { tags: { has: tag } }),
     };
 
     const { skip, take } = paginate(page, limit);
@@ -121,7 +134,7 @@ export class CampaignsService {
     const [campaigns, total] =
       sort === CampaignSortBy.MOST_FUNDED
         ? await Promise.all([
-            this.findMostFundedPage({ causeType, givingType }, skip, take),
+            this.findMostFundedPage({ causeType, givingType, isRamadan, tag }, skip, take),
             this.prisma.campaign.count({ where }),
           ])
         : await this.prisma.$transaction([
@@ -278,6 +291,8 @@ export class CampaignsService {
       urgencyLevel: dto.urgencyLevel ?? 'NORMAL',
       endDate: dto.endDate ? new Date(dto.endDate) : undefined,
       coverImages: dto.coverImages,
+      isRamadan: dto.isRamadan ?? false,
+      tags: normalizeTags(dto.tags),
       createdById: userId,
       source,
     };
@@ -456,6 +471,7 @@ export class CampaignsService {
 
     await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.delPattern('campaign:list:*');
+    await this.redis.del('ramadan:stats');
 
     await this.auditLogs.log({
       actorId: actor.sub,
@@ -493,6 +509,8 @@ export class CampaignsService {
     if (dto.endDate !== undefined)
       data.endDate = dto.endDate === null ? null : new Date(dto.endDate);
     if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
+    if (dto.isRamadan !== undefined) data.isRamadan = dto.isRamadan;
+    if (dto.tags !== undefined) data.tags = normalizeTags(dto.tags);
 
     return data;
   }
@@ -949,6 +967,76 @@ export class CampaignsService {
     return result;
   }
 
+  // ── Public: Ramadan collection stats (INF-105) ────────────────────────────
+
+  async getRamadanStats() {
+    const cacheKey = 'ramadan:stats';
+    const cached = await this.redis.getJson(cacheKey);
+    if (cached) return cached;
+
+    const ramadanWhere: Prisma.CampaignWhereInput = {
+      isRamadan: true,
+      status: { in: PUBLIC_STATUSES },
+      deletedAt: null,
+    };
+
+    const [
+      totalRaised,
+      goalAgg,
+      activeCampaigns,
+      completedCampaigns,
+      emailDonors,
+      anonymousDonations,
+    ] = await this.prisma.$transaction([
+      this.prisma.donation.aggregate({
+        where: {
+          status: 'SUCCESSFUL',
+          campaign: ramadanWhere,
+        },
+        _sum: { amountKobo: true },
+      }),
+      this.prisma.campaign.aggregate({
+        where: ramadanWhere,
+        _sum: { goalAmountKobo: true },
+        _count: true,
+      }),
+      this.prisma.campaign.count({
+        where: { ...ramadanWhere, status: CampaignStatus.LIVE },
+      }),
+      this.prisma.campaign.count({
+        where: { ...ramadanWhere, status: CampaignStatus.COMPLETED },
+      }),
+      this.prisma.donation.groupBy({
+        by: ['donorEmail'],
+        where: {
+          status: 'SUCCESSFUL',
+          donorEmail: { not: null },
+          campaign: ramadanWhere,
+        },
+        orderBy: { donorEmail: 'asc' },
+      }),
+      this.prisma.donation.count({
+        where: {
+          status: 'SUCCESSFUL',
+          donorEmail: null,
+          campaign: ramadanWhere,
+        },
+      }),
+    ]);
+
+    const stats = {
+      totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
+      goalTotalKobo: (goalAgg._sum.goalAmountKobo ?? 0n).toString(),
+      activeCampaigns,
+      completedCampaigns,
+      totalCampaigns: goalAgg._count,
+      donorCount: emailDonors.length + anonymousDonations,
+    };
+
+    await this.redis.setJson(cacheKey, stats, 60);
+    return stats;
+  }
+
   // ── Public: campaign updates feed ────────────────────────────────────────
 
   async getCampaignUpdates(campaignId: string) {
@@ -1094,7 +1182,7 @@ export class CampaignsService {
   // and the rows are then loaded through the normal public select, preserving that order.
   // Filters mirror findAll's `where`; enum columns are compared as text so they can be bound.
   private async findMostFundedPage(
-    filters: { causeType?: string; givingType?: string },
+    filters: { causeType?: string; givingType?: string; isRamadan?: boolean; tag?: string },
     skip: number,
     take: number,
   ) {
@@ -1106,6 +1194,8 @@ export class CampaignsService {
         AND c."deletedAt" IS NULL
         ${filters.causeType ? Prisma.sql`AND c."causeType"::text = ${filters.causeType}` : Prisma.empty}
         ${filters.givingType ? Prisma.sql`AND c."givingType"::text = ${filters.givingType}` : Prisma.empty}
+        ${filters.isRamadan !== undefined ? Prisma.sql`AND c."isRamadan" = ${filters.isRamadan}` : Prisma.empty}
+        ${filters.tag ? Prisma.sql`AND ${filters.tag} = ANY(c."tags")` : Prisma.empty}
       GROUP BY c.id
       ORDER BY COALESCE(SUM(d."amountKobo"), 0) DESC, c."createdAt" DESC
       LIMIT ${take} OFFSET ${skip}
@@ -1126,4 +1216,11 @@ function assertEndDateInFuture(endDate: string | null | undefined): void {
   if (endDate && new Date(endDate).getTime() <= Date.now()) {
     throw new BadRequestException('endDate must be in the future');
   }
+}
+
+function normalizeTags(tags?: string[]): string[] {
+  if (!tags?.length) return [];
+  return Array.from(
+    new Set(tags.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0)),
+  ).slice(0, 10);
 }

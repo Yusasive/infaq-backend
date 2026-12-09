@@ -781,6 +781,66 @@ export class EmailProcessor extends WorkerHost {
           }),
         };
 
+      // ── Admin Operational Alerts (INF-107) ────────────────────────────────
+
+      case EmailJobType.CAMPAIGN_TARGET_REACHED:
+        return {
+          subject: `[Target Reached] "${p.campaignTitle}" hit 100% of its goal`,
+          html: this.buildEmail({
+            heading: 'Campaign Reached 100% Funded',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `<strong>${p.campaignTitle}</strong> has reached its funding target. Please review the campaign for payout readiness or completion.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Total Raised', value: p.totalRaised },
+              { label: 'Funding Goal', value: p.goalAmount },
+            ],
+            cta: { label: 'View Campaign in Admin', url: p.dashboardUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_CLOSED:
+        return {
+          subject: `[Campaign Closed] "${p.campaignTitle}" has been completed`,
+          html: this.buildEmail({
+            heading: 'Campaign Closed / Completed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `The campaign <strong>${p.campaignTitle}</strong> has transitioned to <strong>COMPLETED</strong> and is no longer accepting donations.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Reason', value: p.reason || 'Campaign reached its end date or was closed' },
+            ],
+            cta: { label: 'Review Campaign in Admin', url: p.dashboardUrl, color: '#B45309' },
+            isAdmin: true,
+          }),
+        };
+
+      case EmailJobType.TRANSFER_FAILED:
+        return {
+          subject: `[URGENT] Paystack Transfer Failed — ${p.transferCode}`,
+          html: this.buildEmail({
+            heading: 'Withdrawal Transfer Failed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `A Paystack payout transfer has <strong>FAILED</strong> and requires immediate SUPER_ADMIN attention.`,
+            ],
+            infoRows: [
+              { label: 'Transfer Code', value: p.transferCode },
+              ...(p.campaignTitle ? [{ label: 'Campaign', value: p.campaignTitle }] : []),
+              ...(p.amount ? [{ label: 'Amount', value: p.amount }] : []),
+              ...(p.reason ? [{ label: 'Gateway Reason', value: p.reason }] : []),
+            ],
+            cta: { label: 'Inspect Withdrawals', url: p.dashboardUrl, color: '#B45309' },
+            note: 'The withdrawal status has been marked as FAILED. Verify bank details and retry or reconcile in Paystack.',
+            isAdmin: true,
+          }),
+        };
+
       default:
         return {
           subject: 'Notification from infaq.ng',

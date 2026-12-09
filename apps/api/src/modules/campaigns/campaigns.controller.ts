@@ -52,6 +52,8 @@ export class CampaignsController {
   @ApiQuery({ name: 'sort', required: false, enum: CampaignSortBy, example: CampaignSortBy.RECENT })
   @ApiQuery({ name: 'causeType', required: false, enum: CauseType })
   @ApiQuery({ name: 'givingType', required: false, enum: GivingType })
+  @ApiQuery({ name: 'isRamadan', required: false, type: Boolean })
+  @ApiQuery({ name: 'tag', required: false, type: String })
   @ApiOkResponse({
     schema: {
       example: {
@@ -82,6 +84,28 @@ export class CampaignsController {
   })
   findAll(@Query() query: QueryCampaignsDto) {
     return this.campaignsService.findAll(query);
+  }
+
+  @Public()
+  @Get('campaigns/ramadan/stats')
+  @ApiOperation({ summary: 'Aggregate stats for Raise for Ramadan campaigns (cached 60s)' })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: {
+          totalRaisedKobo: '150000000',
+          goalTotalKobo: '500000000',
+          activeCampaigns: 8,
+          completedCampaigns: 2,
+          totalCampaigns: 10,
+          donorCount: 245,
+        },
+      },
+    },
+  })
+  getRamadanStats() {
+    return this.campaignsService.getRamadanStats();
   }
 
   @Public()
