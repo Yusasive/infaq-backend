@@ -18,6 +18,7 @@ import { formatKoboToNaira } from '../../../common/utils/money.util';
 import { isCampaignAcceptingDonations } from '../../../common/utils/campaign.util';
 import { recordReachedMilestones } from '../../../common/utils/milestone.util';
 import { checkAndNotifyCampaignTargetReached } from '../../../common/utils/campaign-alerts.util';
+import { resolveActiveRamadanSeasonId } from '../../../common/utils/ramadan-attribution.util';
 import { DlqJob } from './dlq.processor';
 
 @Injectable()
@@ -119,6 +120,7 @@ export class WebhookProcessor extends WorkerHost {
     }
     await this.redis.del('platform:stats');
     await this.redis.del('ramadan:stats');
+    await this.redis.del('ramadan:active');
     await recordReachedMilestones(this.prisma, donation.campaignId);
     await checkAndNotifyCampaignTargetReached(
       this.prisma,
@@ -160,6 +162,8 @@ export class WebhookProcessor extends WorkerHost {
     const authorization = data['authorization'] as Record<string, unknown> | undefined;
     const senderName = (authorization?.['sender_name'] as string) || 'Bank Transfer Donor';
 
+    const ramadanSeasonId = await resolveActiveRamadanSeasonId(this.prisma, campaign.id);
+
     const created = await this.prisma.donation.create({
       data: {
         campaignId: campaign.id,
@@ -173,12 +177,14 @@ export class WebhookProcessor extends WorkerHost {
         status: DonationStatus.SUCCESSFUL,
         donorName: senderName,
         visibility: 'PUBLIC_ALL',
+        ...(ramadanSeasonId && { ramadanSeasonId }),
       },
     });
 
     await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.del('platform:stats');
     await this.redis.del('ramadan:stats');
+    await this.redis.del('ramadan:active');
     await recordReachedMilestones(this.prisma, campaign.id);
     await checkAndNotifyCampaignTargetReached(
       this.prisma,
@@ -231,6 +237,11 @@ export class WebhookProcessor extends WorkerHost {
     });
     if (campaign) this.warnIfNotAccepting(campaign, reference, 'recurring subscription charge');
 
+    const ramadanSeasonId = await resolveActiveRamadanSeasonId(
+      this.prisma,
+      recurringPlan.campaignId,
+    );
+
     await this.prisma.donation.create({
       data: {
         campaignId: recurringPlan.campaignId,
@@ -244,11 +255,13 @@ export class WebhookProcessor extends WorkerHost {
         status: DonationStatus.SUCCESSFUL,
         isRecurring: true,
         recurringPlanId: recurringPlan.id,
+        ...(ramadanSeasonId && { ramadanSeasonId }),
       },
     });
     if (campaign) await this.redis.del(`campaign:stats:${campaign.slug}`);
     await this.redis.del('platform:stats');
     await this.redis.del('ramadan:stats');
+    await this.redis.del('ramadan:active');
     await recordReachedMilestones(this.prisma, recurringPlan.campaignId);
     await checkAndNotifyCampaignTargetReached(
       this.prisma,

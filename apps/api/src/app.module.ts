@@ -22,6 +22,7 @@ import { UploadsModule } from './modules/uploads/uploads.module';
 import { HealthModule } from './modules/health/health.module';
 import { AdminMessagesModule } from './modules/admin-messages/admin-messages.module';
 import { BlogModule } from './modules/blog/blog.module';
+import { RamadanModule } from './modules/ramadan/ramadan.module';
 import { PrismaService } from './common/services/prisma.service';
 import { RedisService } from './common/services/redis.service';
 import { RedisModule } from './common/services/redis.module';
@@ -121,6 +122,7 @@ import { AdminIdentityGuard } from './modules/auth/guards/admin-identity.guard';
     AdminMessagesModule,
     UploadsModule,
     BlogModule,
+    RamadanModule,
     HealthModule,
   ],
   providers: [
