@@ -31,6 +31,7 @@ import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { isCampaignAcceptingDonations } from '../../common/utils/campaign.util';
 import { recordReachedMilestones } from '../../common/utils/milestone.util';
 import { checkAndNotifyCampaignTargetReached } from '../../common/utils/campaign-alerts.util';
+import { resolveActiveRamadanSeasonId } from '../../common/utils/ramadan-attribution.util';
 
 @Injectable()
 export class DonationsService {
@@ -79,6 +80,8 @@ export class DonationsService {
 
     const reference = `INF-${createId()}`;
 
+    const ramadanSeasonId = await resolveActiveRamadanSeasonId(this.prisma, campaign.id);
+
     const donation = await this.prisma.donation.create({
       data: {
         campaignId: campaign.id,
@@ -97,6 +100,7 @@ export class DonationsService {
         isRecurring: dto.isRecurring ?? false,
         ipAddress: ip,
         referralSource: dto.referralSource,
+        ...(ramadanSeasonId && { ramadanSeasonId }),
       },
     });
 
@@ -225,6 +229,7 @@ export class DonationsService {
     await recordReachedMilestones(this.prisma, donation.campaignId);
     await this.redis.del('platform:stats');
     await this.redis.del('ramadan:stats');
+    await this.redis.del('ramadan:active');
     await this.redis.del('admin:dashboard:stats');
     await checkAndNotifyCampaignTargetReached(
       this.prisma,

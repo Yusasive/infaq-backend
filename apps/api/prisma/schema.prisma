@@ -240,6 +240,12 @@ enum AdminMessageAudience {
   CAMPAIGNERS
 }
 
+enum RamadanSeasonStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
 model User {
   id            String    @id @default(cuid())
   email         String    @unique
@@ -369,6 +375,7 @@ model Campaign {
   reviewLogs              CampaignReviewLog[]
   notificationPreferences NotificationPreference[]
   blogPosts               BlogPost[]
+  ramadanAssignments      RamadanSeasonCampaign[]
 
   createdBy   User @relation("CampaignOwner", fields: [createdById], references: [id])
 
@@ -420,12 +427,17 @@ model Donation {
   ipAddress        String?
   // Where the donor came from, e.g. "blog-<postId>" for a blog post's campaign CTA.
   referralSource   String?
+  // Immutable snapshot of the published Ramadan season this donation belonged to at the
+  // time the donation was created. Never rewritten if the campaign is later edited or
+  // unassigned, guaranteeing historical season totals remain accurate.
+  ramadanSeasonId  String?
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
   campaign       Campaign       @relation(fields: [campaignId], references: [id])
   donor          User?          @relation(fields: [donorId], references: [id])
   plan           RecurringPlan? @relation(fields: [recurringPlanId], references: [id])
+  ramadanSeason  RamadanSeason? @relation(fields: [ramadanSeasonId], references: [id], onDelete: SetNull)
   supportTickets SupportTicket[]
 
   @@index([campaignId])
@@ -433,6 +445,7 @@ model Donation {
   @@index([status])
   @@index([gatewayReference])
   @@index([referralSource])
+  @@index([ramadanSeasonId])
 }
 
 model RecurringPlan {
@@ -925,4 +938,78 @@ model AdminMessage {
 
   @@index([createdAt])
   @@index([sentById])
+}
+
+// ─── Ramadan Seasons (INF-105 Expanded) ───────────────────────────────────────
+
+model RamadanSeason {
+  id             String              @id @default(cuid())
+  year           Int                 @unique
+  name           String
+  slug           String              @unique
+  description    String?
+  startDate      DateTime
+  endDate        DateTime
+  goalAmountKobo BigInt
+  currency       String              @default("NGN")
+  status         RamadanSeasonStatus @default(DRAFT)
+  publishedAt    DateTime?
+  createdById    String?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  campaigns RamadanSeasonCampaign[]
+  webinars  RamadanWebinar[]
+  donations Donation[]
+
+  @@index([status])
+  @@index([year])
+}
+
+model RamadanCampaignType {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  assignments RamadanSeasonCampaign[]
+}
+
+model RamadanSeasonCampaign {
+  id             String   @id @default(cuid())
+  seasonId       String
+  campaignId     String
+  campaignTypeId String?
+  displayOrder   Int      @default(0)
+  assignedAt     DateTime @default(now())
+
+  season       RamadanSeason        @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  campaign     Campaign             @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  campaignType RamadanCampaignType? @relation(fields: [campaignTypeId], references: [id], onDelete: SetNull)
+
+  @@unique([seasonId, campaignId])
+  @@index([seasonId, displayOrder])
+  @@index([campaignId])
+}
+
+model RamadanWebinar {
+  id            String    @id @default(cuid())
+  seasonId      String
+  title         String
+  description   String?
+  scheduledAt   DateTime
+  endAt         DateTime?
+  speakers      String[]  @default([])
+  attendanceUrl String
+  isPublished   Boolean   @default(true)
+  displayOrder  Int       @default(0)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  season RamadanSeason @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+
+  @@index([seasonId, scheduledAt])
 }

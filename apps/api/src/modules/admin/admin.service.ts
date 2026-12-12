@@ -19,6 +19,7 @@ import * as bcrypt from 'bcryptjs';
 import { createId } from '@paralleldrive/cuid2';
 import { recordReachedMilestones } from '../../common/utils/milestone.util';
 import { checkAndNotifyCampaignTargetReached } from '../../common/utils/campaign-alerts.util';
+import { resolveActiveRamadanSeasonId } from '../../common/utils/ramadan-attribution.util';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { CampaignVerificationService } from '../campaign-verification/campaign-verification.service';
@@ -629,6 +630,7 @@ export class AdminService {
       await this.redis.del(`campaign:stats:${campaign.slug}`);
     }
     await this.redis.del('ramadan:stats');
+    await this.redis.del('ramadan:active');
     await recordReachedMilestones(this.prisma, campaignId);
     await checkAndNotifyCampaignTargetReached(
       this.prisma,
@@ -1141,6 +1143,8 @@ export class AdminService {
 
     const amountKobo = BigInt(Math.round(amountNaira * 100));
 
+    const ramadanSeasonId = await resolveActiveRamadanSeasonId(this.prisma, campaign.id);
+
     const donation = await this.prisma.donation.create({
       data: {
         campaignId: campaign.id,
@@ -1158,6 +1162,7 @@ export class AdminService {
         donorEmail: null,
         message: reason,
         visibility: DonorVisibility.PUBLIC_ALL,
+        ...(ramadanSeasonId && { ramadanSeasonId }),
       },
     });
 

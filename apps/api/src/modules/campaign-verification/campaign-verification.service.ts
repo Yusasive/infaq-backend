@@ -918,6 +918,7 @@ export class CampaignVerificationService {
       this.redis.del('admin:dashboard:stats'),
       this.redis.del('platform:stats'),
       this.redis.del('ramadan:stats'),
+      this.redis.del('ramadan:active'),
     ]);
   }
 
