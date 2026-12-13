@@ -2,6 +2,7 @@ import { PartialType } from '@nestjs/swagger';
 import {
   IsOptional,
   IsArray,
+  IsBoolean,
   IsString,
   MaxLength,
   ArrayMaxSize,
@@ -48,6 +49,13 @@ export class UpdateCampaignDto extends PartialType(CreateCampaignDto) {
   @ValidateNested({ each: true })
   @Type(() => MilestoneDto)
   milestones?: MilestoneDto[];
+
+  @ApiPropertyOptional({
+    description: 'Admin-only: feature this campaign on homepage/discovery rails',
+  })
+  @IsOptional()
+  @IsBoolean()
+  isFeatured?: boolean;
 }
 
 export class AddBankDetailDto {

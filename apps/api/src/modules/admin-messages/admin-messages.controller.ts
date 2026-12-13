@@ -21,7 +21,11 @@ import { Throttle } from '@nestjs/throttler';
 import { JwtPayload, UserRole } from '@infaq/types';
 
 import { AdminMessagesService } from './admin-messages.service';
-import { QueryAdminMessagesDto, SendAdminMessageDto } from './dto/admin-message.dto';
+import {
+  PreviewAdminMessageAudienceDto,
+  QueryAdminMessagesDto,
+  SendAdminMessageDto,
+} from './dto/admin-message.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { AdminIdentityGuard } from '../auth/guards/admin-identity.guard';
@@ -36,6 +40,25 @@ import { ClientInfo } from '../../common/decorators/client-info.decorator';
 @ApiBearerAuth('access-token')
 export class AdminMessagesController {
   constructor(private readonly service: AdminMessagesService) {}
+
+  @Post('preview-count')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary:
+      'Preview total recipient count (registered + deduplicated guest donors) for an audience',
+  })
+  @ApiBody({ type: PreviewAdminMessageAudienceDto })
+  @ApiOkResponse({
+    schema: {
+      example: {
+        success: true,
+        data: { recipientCount: 42, registeredCount: 30, guestCount: 12 },
+      },
+    },
+  })
+  previewAudience(@Body() dto: PreviewAdminMessageAudienceDto) {
+    return this.service.previewAudience(dto);
+  }
 
   @Post()
   @HttpCode(HttpStatus.CREATED)

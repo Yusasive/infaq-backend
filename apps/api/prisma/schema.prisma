@@ -238,6 +238,7 @@ enum AdminMessageAudience {
   ALL_USERS
   DONORS
   CAMPAIGNERS
+  CAMPAIGN_DONORS
 }
 
 enum RamadanSeasonStatus {
@@ -324,9 +325,12 @@ model Campaign {
   urgencyLevel       UrgencyLevel   @default(NORMAL)
   endDate            DateTime?
   coverImages        String[]
+  isFeatured         Boolean        @default(false)
+  shareCount         Int            @default(0)
   isRamadan          Boolean        @default(false)
   tags               String[]       @default([])
   targetReachedAt    DateTime?
+  completionNotifiedAt DateTime?
   source             String         @default("USER")
 
   submittedById   String?
@@ -381,6 +385,7 @@ model Campaign {
 
   @@index([status])
   @@index([causeType])
+  @@index([isFeatured])
   @@index([isRamadan])
   @@index([slug])
   @@index([createdById])
@@ -929,7 +934,11 @@ model AdminMessage {
   id             String                   @id @default(cuid())
   subject        String
   body           String
+  isHtml         Boolean                  @default(false)
+  ctaLabel       String?
+  ctaUrl         String?
   audience       AdminMessageAudience
+  campaignId     String?
   recipientCount Int
   sentById       String
   createdAt      DateTime                 @default(now())
@@ -938,6 +947,7 @@ model AdminMessage {
 
   @@index([createdAt])
   @@index([sentById])
+  @@index([campaignId])
 }
 
 // ─── Ramadan Seasons (INF-105 Expanded) ───────────────────────────────────────
@@ -1012,4 +1022,15 @@ model RamadanWebinar {
   season RamadanSeason @relation(fields: [seasonId], references: [id], onDelete: Cascade)
 
   @@index([seasonId, scheduledAt])
+}
+
+// ─── Email Suppression / Guest Unsubscribe (INF-206) ─────────────────────────
+
+model EmailSuppression {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  reason    String   @default("UNSUBSCRIBED")
+  createdAt DateTime @default(now())
+
+  @@index([email])
 }

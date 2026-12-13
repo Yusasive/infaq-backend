@@ -1,6 +1,7 @@
 import {
   IsOptional,
   IsEnum,
+  IsIn,
   IsInt,
   IsBoolean,
   IsString,
@@ -10,15 +11,55 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { CauseType, GivingType } from '@prisma/client';
+import { CampaignStatus, CauseType, GivingType, RecipientType } from '@prisma/client';
 
 export enum CampaignSortBy {
   MOST_FUNDED = 'mostFunded',
   RECENT = 'recent',
   URGENCY = 'urgency',
+  TRENDING = 'trending',
+  ENDING_SOON = 'endingSoon',
+  PERCENT_FUNDED = 'percentFunded',
 }
 
+const PUBLIC_QUERY_STATUSES = [
+  CampaignStatus.LIVE,
+  CampaignStatus.PAUSED,
+  CampaignStatus.COMPLETED,
+] as const;
+
+const toOptionalBoolean = ({ value }: { value: unknown }) => {
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  return value;
+};
+
 export class QueryCampaignsDto {
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Full-text search query across campaign title, tagline, and location',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(120)
+  q?: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    description: 'Alias for q (full-text search query)',
+  })
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(120)
+  search?: string;
+
+  @ApiPropertyOptional({ enum: PUBLIC_QUERY_STATUSES })
+  @IsOptional()
+  @IsIn(PUBLIC_QUERY_STATUSES)
+  status?: CampaignStatus;
+
   @ApiPropertyOptional({ enum: CauseType })
   @IsOptional()
   @IsEnum(CauseType)
@@ -29,16 +70,35 @@ export class QueryCampaignsDto {
   @IsEnum(GivingType)
   givingType?: GivingType;
 
+  @ApiPropertyOptional({ enum: RecipientType })
+  @IsOptional()
+  @IsEnum(RecipientType)
+  recipientType?: RecipientType;
+
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'Filter featured campaigns (?isFeatured=true)',
+  })
+  @IsOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  isFeatured?: boolean;
+
+  @ApiPropertyOptional({
+    type: Boolean,
+    description: 'Filter Zakat-eligible campaigns (?isZakatEligible=true)',
+  })
+  @IsOptional()
+  @Transform(toOptionalBoolean)
+  @IsBoolean()
+  isZakatEligible?: boolean;
+
   @ApiPropertyOptional({
     type: Boolean,
     description: 'Filter to Ramadan campaigns (?isRamadan=true)',
   })
   @IsOptional()
-  @Transform(({ value }) => {
-    if (value === true || value === 'true') return true;
-    if (value === false || value === 'false') return false;
-    return value;
-  })
+  @Transform(toOptionalBoolean)
   @IsBoolean()
   isRamadan?: boolean;
 

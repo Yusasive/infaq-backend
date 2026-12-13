@@ -1,6 +1,7 @@
 import {
   Controller,
   Get,
+  Post,
   Patch,
   Delete,
   Param,
@@ -23,6 +24,7 @@ import { NotificationsService } from './notifications.service';
 import { QueryNotificationsDto } from './dto/query-notifications.dto';
 import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { ClientInfo } from '../../common/decorators/client-info.decorator';
 import { JwtPayload } from '@infaq/types';
@@ -33,6 +35,23 @@ import { JwtPayload } from '@infaq/types';
 @ApiBearerAuth('access-token')
 export class NotificationsController {
   constructor(private readonly notificationsService: NotificationsService) {}
+
+  // ── One-click email unsubscribe (works for both guests and registered donors) ──
+
+  @Public()
+  @Get('notifications/unsubscribe')
+  @ApiOperation({ summary: 'One-click email unsubscribe via signed token (guest & donor safe)' })
+  unsubscribeGet(@Query('token') token: string) {
+    return this.notificationsService.unsubscribeByToken(token);
+  }
+
+  @Public()
+  @Post('notifications/unsubscribe')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'RFC 8058 one-click List-Unsubscribe-Post endpoint' })
+  unsubscribePost(@Query('token') token: string) {
+    return this.notificationsService.unsubscribeByToken(token);
+  }
 
   @Get('me/notifications')
   @ApiOperation({ summary: "List authenticated user's in-app notifications (paginated)" })
