@@ -7,7 +7,15 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Campaign, CampaignStatus, ReviewAction, Prisma, NotificationType } from '@prisma/client';
+import {
+  Campaign,
+  CampaignStatus,
+  DonationStatus,
+  ReviewAction,
+  Prisma,
+  NotificationType,
+} from '@prisma/client';
+import { formatKoboToNaira } from '../../common/utils/money.util';
 import { PrismaService } from '../../common/services/prisma.service';
 import { RedisService } from '../../common/services/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -1032,7 +1040,132 @@ export class CampaignVerificationService {
           metadata: { campaignId: original.id, campaignSlug: original.slug },
         });
 
-        // Alert all active admins when a campaign closes/completes (INF-107)
+        const baseAppUrl = this.config
+          .get<string>('APP_URL', 'https://infaq.ng')
+          .replace(/\/$/, '');
+
+        // Gather final stats + completion email recipients (INF-207)
+        const [raisedAgg, successfulDonations] = await Promise.all([
+          this.prisma.donation.aggregate({
+            where: { campaignId: original.id, status: DonationStatus.SUCCESSFUL },
+            _sum: { amountKobo: true },
+          }),
+          this.prisma.donation.findMany({
+            where: { campaignId: original.id, status: DonationStatus.SUCCESSFUL },
+            select: { donorId: true, donorEmail: true, donorName: true },
+            orderBy: { createdAt: 'desc' },
+          }),
+        ]);
+
+        const totalRaisedKobo = raisedAgg?._sum?.amountKobo ?? 0n;
+        const formattedRaised = formatKoboToNaira(totalRaisedKobo);
+        const formattedGoal = formatKoboToNaira(original.goalAmountKobo);
+        const donationRows = successfulDonations ?? [];
+
+        const registeredDonorIds = Array.from(
+          new Set(donationRows.map((d) => d.donorId).filter((id): id is string => Boolean(id))),
+        );
+
+        const [registeredDonors, updatePrefs] = await Promise.all([
+          registeredDonorIds.length > 0
+            ? this.prisma.user.findMany({
+                where: { id: { in: registeredDonorIds }, deletedAt: null },
+                select: { id: true, email: true, firstName: true },
+              })
+            : Promise.resolve([]),
+          registeredDonorIds.length > 0
+            ? this.prisma.notificationPreference.findMany({
+                where: {
+                  type: 'CAMPAIGN_UPDATE',
+                  OR: [
+                    { campaignId: original.id, userId: { in: registeredDonorIds } },
+                    { campaignId: null, userId: { in: registeredDonorIds } },
+                  ],
+                },
+                select: { userId: true, campaignId: true, enabled: true },
+              })
+            : Promise.resolve([]),
+        ]);
+
+        const campaignPref = new Map<string, boolean>();
+        const globalPref = new Map<string, boolean>();
+        for (const p of updatePrefs ?? []) {
+          (p.campaignId ? campaignPref : globalPref).set(p.userId, p.enabled);
+        }
+
+        const suppressed =
+          (await this.notifications.getSuppressedEmailSet?.()) ?? new Set<string>();
+        const seenEmails = new Set<string>(suppressed);
+        const donorRecipients: Array<{ email: string; name: string }> = [];
+
+        for (const u of registeredDonors ?? []) {
+          const normalized = u.email.trim().toLowerCase();
+          if (seenEmails.has(normalized)) continue;
+          seenEmails.add(normalized);
+          const optedIn = campaignPref.get(u.id) ?? globalPref.get(u.id) ?? true;
+          if (!optedIn) continue;
+          donorRecipients.push({ email: u.email, name: u.firstName ?? 'Supporter' });
+        }
+
+        for (const row of donationRows) {
+          const rawEmail = row.donorEmail?.trim();
+          if (!rawEmail) continue;
+          const normalized = rawEmail.toLowerCase();
+          if (seenEmails.has(normalized)) continue;
+          seenEmails.add(normalized);
+          donorRecipients.push({ email: rawEmail, name: row.donorName?.trim() || 'Supporter' });
+        }
+
+        const uniqueSupporterCount = Math.max(donorRecipients.length, donationRows.length);
+        const donorCount = String(uniqueSupporterCount);
+
+        // Atomic guard: only send completion emails to campaigner & donors the FIRST time
+        // a campaign completes (prevents duplicate blasts if a campaign is reopened & closed again).
+        const completionClaim = await this.prisma.campaign.updateMany({
+          where: { id: original.id, completionNotifiedAt: null },
+          data: { completionNotifiedAt: new Date() },
+        });
+        const shouldSendCompletionEmails = !completionClaim || completionClaim.count > 0;
+
+        if (shouldSendCompletionEmails) {
+          // 1. Campaigner completion email (INF-207)
+          await this.notifications.enqueueEmail({
+            type: EmailJobType.CAMPAIGN_COMPLETED_CAMPAIGNER,
+            to: campaigner.email,
+            payload: {
+              name: campaigner.firstName ?? 'Campaigner',
+              campaignTitle: original.title,
+              totalRaised: formattedRaised,
+              goalAmount: formattedGoal,
+              donorCount,
+              dashboardUrl: `${baseAppUrl}/campaigner/campaigns/${original.id}`,
+            },
+          });
+
+          // 2. Donor completion emails (chunked by 1000, registered + deduplicated guests — INF-207)
+          for (let i = 0; i < donorRecipients.length; i += 1000) {
+            const chunk = donorRecipients.slice(i, i + 1000);
+            await this.notifications.enqueueEmailBatch(
+              chunk.map((recipient) => ({
+                type: EmailJobType.CAMPAIGN_COMPLETED_DONOR,
+                to: recipient.email,
+                payload: {
+                  name: recipient.name,
+                  campaignTitle: original.title,
+                  totalRaised: formattedRaised,
+                  goalAmount: formattedGoal,
+                  donorCount,
+                  campaignUrl,
+                  unsubscribeUrl:
+                    this.notifications.buildUnsubscribeUrl?.(recipient.email) ??
+                    `${baseAppUrl}/donor/settings`,
+                },
+              })),
+            );
+          }
+        }
+
+        // 3. Alert all active admins when a campaign closes/completes (INF-107)
         const admins =
           (await this.prisma.user.findMany({
             where: {
@@ -1041,7 +1174,7 @@ export class CampaignVerificationService {
             },
             select: { id: true, email: true, firstName: true },
           })) ?? [];
-        const adminDashboardUrl = `${this.config.get<string>('APP_URL', 'https://infaq.ng').replace(/\/$/, '')}/admin/campaigns/${original.id}`;
+        const adminDashboardUrl = `${baseAppUrl}/admin/campaigns/${original.id}`;
         const closeReason =
           options.note ??
           (options.system

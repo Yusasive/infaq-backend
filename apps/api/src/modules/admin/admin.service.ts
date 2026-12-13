@@ -677,26 +677,86 @@ export class AdminService {
     const recipientIds = [...candidates].filter(
       (id) => campaignPref.get(id) ?? globalPref.get(id) ?? true,
     );
-    if (!recipientIds.length) return;
 
-    const donors = await this.prisma.user.findMany({
-      where: { id: { in: recipientIds }, deletedAt: null },
-      select: { id: true, email: true, firstName: true },
-    });
+    const [donors, optedOutUsers, guestRows] = await Promise.all([
+      recipientIds.length > 0
+        ? this.prisma.user.findMany({
+            where: { id: { in: recipientIds }, deletedAt: null },
+            select: { id: true, email: true, firstName: true },
+          })
+        : Promise.resolve([]),
+      // Also gather opted-out registered emails so a user who opted out isn't emailed via a guest donation
+      candidates.size > recipientIds.length
+        ? this.prisma.user.findMany({
+            where: {
+              id: { in: [...candidates].filter((id) => !recipientIds.includes(id)) },
+            },
+            select: { email: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.donation.findMany({
+        where: {
+          campaignId,
+          status: DonationStatus.SUCCESSFUL,
+          donorEmail: { not: null },
+        },
+        select: { donorEmail: true, donorName: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
 
-    await this.notifications.enqueueEmailBatch(
-      donors.map((d: (typeof donors)[number]) => ({
+    const suppressed = (await this.notifications.getSuppressedEmailSet?.()) ?? new Set<string>();
+    const seenEmails = new Set<string>([
+      ...optedOutUsers.map((u) => u.email.trim().toLowerCase()),
+      ...suppressed,
+    ]);
+    const campaignUrl = `${this.config.get('APP_URL')}/campaigns/${campaign.slug}`;
+    const jobs: Array<{
+      type: EmailJobType;
+      to: string;
+      payload: Record<string, unknown>;
+    }> = [];
+
+    for (const d of donors) {
+      const normalized = d.email.trim().toLowerCase();
+      if (seenEmails.has(normalized)) continue;
+      seenEmails.add(normalized);
+      jobs.push({
         type: EmailJobType.CAMPAIGN_UPDATE,
         to: d.email,
         payload: {
           name: d.firstName ?? 'Donor',
           campaignTitle: campaign.title,
           updateTitle,
-          // Absolute — a relative link doesn't resolve inside an email client.
-          campaignUrl: `${this.config.get('APP_URL')}/campaigns/${campaign.slug}`,
+          campaignUrl,
+          unsubscribeUrl: this.notifications.buildUnsubscribeUrl?.(d.email),
         },
-      })),
-    );
+      });
+    }
+
+    for (const g of guestRows ?? []) {
+      const rawEmail = g.donorEmail?.trim();
+      if (!rawEmail) continue;
+      const normalized = rawEmail.toLowerCase();
+      if (seenEmails.has(normalized)) continue;
+      seenEmails.add(normalized);
+      jobs.push({
+        type: EmailJobType.CAMPAIGN_UPDATE,
+        to: rawEmail,
+        payload: {
+          name: g.donorName?.trim() || 'Donor',
+          campaignTitle: campaign.title,
+          updateTitle,
+          campaignUrl,
+          unsubscribeUrl: this.notifications.buildUnsubscribeUrl?.(rawEmail),
+        },
+      });
+    }
+
+    if (jobs.length === 0) return;
+    for (let i = 0; i < jobs.length; i += 1000) {
+      await this.notifications.enqueueEmailBatch(jobs.slice(i, i + 1000));
+    }
   }
 
   // ── SUPER_ADMIN: force-invalidate all sessions for a user ─────────────────

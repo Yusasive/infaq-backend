@@ -73,6 +73,8 @@ const PUBLIC_CAMPAIGN_SELECT = {
   urgencyLevel: true,
   endDate: true,
   coverImages: true,
+  isFeatured: true,
+  shareCount: true,
   isRamadan: true,
   tags: true,
   targetReachedAt: true,
@@ -107,12 +109,20 @@ export class CampaignsService {
     const {
       page = 1,
       limit = 12,
+      q,
+      search,
+      status,
       causeType,
       givingType,
+      recipientType,
+      isFeatured,
+      isZakatEligible,
       isRamadan,
       tag,
       sort = CampaignSortBy.RECENT,
     } = query;
+
+    const searchTerm = (q || search || '').trim() || undefined;
 
     // Cache by filter hash
     const filterHash = createHash('md5').update(JSON.stringify(query)).digest('hex');
@@ -120,33 +130,55 @@ export class CampaignsService {
     const cached = await this.redis.getJson(cacheKey);
     if (cached) return cached;
 
+    const effectiveStatuses = status ? [status] : PUBLIC_STATUSES;
     const where: Prisma.CampaignWhereInput = {
-      status: { in: PUBLIC_STATUSES },
+      status: status ? status : { in: PUBLIC_STATUSES },
       deletedAt: null,
       ...(causeType && { causeType }),
       ...(givingType && { givingType }),
+      ...(recipientType && { recipientType }),
+      ...(isFeatured !== undefined && { isFeatured }),
+      ...(isZakatEligible !== undefined && { isZakatEligible }),
       ...(isRamadan !== undefined && { isRamadan }),
       ...(tag && { tags: { has: tag } }),
     };
 
     const { skip, take } = paginate(page, limit);
 
-    const [campaigns, total] =
-      sort === CampaignSortBy.MOST_FUNDED
-        ? await Promise.all([
-            this.findMostFundedPage({ causeType, givingType, isRamadan, tag }, skip, take),
-            this.prisma.campaign.count({ where }),
-          ])
-        : await this.prisma.$transaction([
-            this.prisma.campaign.findMany({
-              where,
-              orderBy: this.buildOrderBy(sort),
-              skip,
-              take,
-              select: PUBLIC_CAMPAIGN_SELECT,
-            }),
-            this.prisma.campaign.count({ where }),
-          ]);
+    const needsSqlQuery =
+      Boolean(searchTerm) ||
+      sort === CampaignSortBy.MOST_FUNDED ||
+      sort === CampaignSortBy.TRENDING ||
+      sort === CampaignSortBy.ENDING_SOON ||
+      sort === CampaignSortBy.PERCENT_FUNDED;
+
+    const [campaigns, total] = needsSqlQuery
+      ? await this.findCampaignPageSql(
+          {
+            statuses: effectiveStatuses,
+            searchTerm,
+            causeType,
+            givingType,
+            recipientType,
+            isFeatured,
+            isZakatEligible,
+            isRamadan,
+            tag,
+          },
+          sort,
+          skip,
+          take,
+        )
+      : await this.prisma.$transaction([
+          this.prisma.campaign.findMany({
+            where,
+            orderBy: this.buildOrderBy(sort),
+            skip,
+            take,
+            select: PUBLIC_CAMPAIGN_SELECT,
+          }),
+          this.prisma.campaign.count({ where }),
+        ]);
 
     const campaignIds = campaigns.map((c) => c.id);
     const raisedTotals = await this.prisma.donation.groupBy({
@@ -221,8 +253,8 @@ export class CampaignsService {
         donorCount: campaign._count.donations,
         daysLeft,
         isAcceptingDonations: isCampaignAcceptingDonations(campaign),
-        // Recorded by POST /campaigns/:id/share but previously never returned anywhere.
-        shareCount: Number((await this.redis.get(`campaign:shares:${campaign.id}`)) ?? 0),
+        // Persisted in Postgres (INF-201) so share counts survive Redis restarts.
+        shareCount: campaign.shareCount,
         percentFunded:
           campaign.goalAmountKobo > 0n
             ? Number(((totalRaised._sum.amountKobo ?? 0n) * 100n) / campaign.goalAmountKobo)
@@ -440,6 +472,9 @@ export class CampaignsService {
     const data = this.buildUpdateData(dto);
     if (dto.goalAmountKobo !== undefined) {
       data.goalAmountKobo = BigInt(dto.goalAmountKobo);
+    }
+    if (dto.isFeatured !== undefined) {
+      data.isFeatured = dto.isFeatured;
     }
 
     let updated = await this.prisma.campaign.update({ where: { id: campaignId }, data });
@@ -1088,18 +1123,35 @@ export class CampaignsService {
     });
   }
 
-  // ── Public: increment share counter ──────────────────────────────────────
+  // ── Public: increment share counter (persisted in DB, deduplicated per IP/hour) ──
 
-  async recordShare(campaignId: string): Promise<{ shares: number }> {
+  async recordShare(campaignId: string, ipAddress?: string): Promise<{ shares: number }> {
     const campaign = await this.prisma.campaign.findFirst({
       where: { id: campaignId, status: CampaignStatus.LIVE, deletedAt: null },
-      select: { id: true },
+      select: { id: true, slug: true, shareCount: true },
     });
     if (!campaign) throw new NotFoundException('Campaign not found');
 
-    const key = `campaign:shares:${campaignId}`;
-    const count = await this.redis.incr(key);
-    return { shares: count };
+    if (ipAddress) {
+      const dedupeKey = `share:dedupe:${campaignId}:${ipAddress}`;
+      try {
+        const claimed = await this.redis.getClient().set(dedupeKey, '1', 'EX', 3600, 'NX');
+        if (claimed !== 'OK') {
+          return { shares: campaign.shareCount };
+        }
+      } catch {
+        // Fail open if Redis is transiently unavailable
+      }
+    }
+
+    const updated = await this.prisma.campaign.update({
+      where: { id: campaignId },
+      data: { shareCount: { increment: 1 } },
+      select: { shareCount: true },
+    });
+
+    await this.redis.del(`campaign:stats:${campaign.slug}`);
+    return { shares: updated.shareCount };
   }
 
   // ── Private Helpers ───────────────────────────────────────────────────────
@@ -1177,38 +1229,103 @@ export class CampaignsService {
     }
   }
 
-  // Prisma can't order campaigns by an aggregate over a relation, so the page of ids is picked
-  // in SQL (raised total desc, newest first on ties — campaigns with no donations sort last)
-  // and the rows are then loaded through the normal public select, preserving that order.
-  // Filters mirror findAll's `where`; enum columns are compared as text so they can be bound.
-  private async findMostFundedPage(
-    filters: { causeType?: string; givingType?: string; isRamadan?: boolean; tag?: string },
+  // Unified parameterized SQL query for Postgres full-text search + aggregate/complex sorts
+  // (mostFunded, percentFunded, trending, endingSoon). Preserves exact filter parity with findAll.
+  private async findCampaignPageSql(
+    filters: {
+      statuses: CampaignStatus[];
+      searchTerm?: string;
+      causeType?: string;
+      givingType?: string;
+      recipientType?: string;
+      isFeatured?: boolean;
+      isZakatEligible?: boolean;
+      isRamadan?: boolean;
+      tag?: string;
+    },
+    sort: CampaignSortBy,
     skip: number,
     take: number,
   ) {
-    const rows = await this.prisma.$queryRaw<{ id: string }[]>`
-      SELECT c.id
-      FROM "Campaign" c
-      LEFT JOIN "Donation" d ON d."campaignId" = c.id AND d.status = 'SUCCESSFUL'
-      WHERE c.status::text IN (${Prisma.join(PUBLIC_STATUSES)})
+    const ilikePattern = filters.searchTerm ? `%${filters.searchTerm}%` : null;
+    const whereClause = Prisma.sql`
+      WHERE c.status::text IN (${Prisma.join(filters.statuses)})
         AND c."deletedAt" IS NULL
         ${filters.causeType ? Prisma.sql`AND c."causeType"::text = ${filters.causeType}` : Prisma.empty}
         ${filters.givingType ? Prisma.sql`AND c."givingType"::text = ${filters.givingType}` : Prisma.empty}
+        ${filters.recipientType ? Prisma.sql`AND c."recipientType"::text = ${filters.recipientType}` : Prisma.empty}
+        ${filters.isFeatured !== undefined ? Prisma.sql`AND c."isFeatured" = ${filters.isFeatured}` : Prisma.empty}
+        ${filters.isZakatEligible !== undefined ? Prisma.sql`AND c."isZakatEligible" = ${filters.isZakatEligible}` : Prisma.empty}
         ${filters.isRamadan !== undefined ? Prisma.sql`AND c."isRamadan" = ${filters.isRamadan}` : Prisma.empty}
         ${filters.tag ? Prisma.sql`AND ${filters.tag} = ANY(c."tags")` : Prisma.empty}
-      GROUP BY c.id
-      ORDER BY COALESCE(SUM(d."amountKobo"), 0) DESC, c."createdAt" DESC
-      LIMIT ${take} OFFSET ${skip}
+        ${
+          filters.searchTerm
+            ? Prisma.sql`AND (
+                to_tsvector('english', coalesce(c."title", '') || ' ' || coalesce(c."tagline", '') || ' ' || coalesce(c."location", '') || ' ' || coalesce(o."organizationName", '') || ' ' || array_to_string(c."tags", ' '))
+                  @@ websearch_to_tsquery('english', ${filters.searchTerm})
+                OR c."title" ILIKE ${ilikePattern}
+                OR c."tagline" ILIKE ${ilikePattern}
+                OR c."location" ILIKE ${ilikePattern}
+                OR o."organizationName" ILIKE ${ilikePattern}
+                OR array_to_string(c."tags", ' ') ILIKE ${ilikePattern}
+              )`
+            : Prisma.empty
+        }
     `;
+
+    let orderByClause: Prisma.Sql;
+    switch (sort) {
+      case CampaignSortBy.MOST_FUNDED:
+        orderByClause = Prisma.sql`ORDER BY COALESCE(SUM(d."amountKobo"), 0) DESC, c."createdAt" DESC`;
+        break;
+      case CampaignSortBy.PERCENT_FUNDED:
+        orderByClause = Prisma.sql`ORDER BY CASE WHEN c."goalAmountKobo" > 0 THEN COALESCE(SUM(d."amountKobo"), 0)::numeric / c."goalAmountKobo"::numeric ELSE 0 END DESC, c."createdAt" DESC`;
+        break;
+      case CampaignSortBy.TRENDING:
+        orderByClause = Prisma.sql`ORDER BY (COUNT(d.id) FILTER (WHERE d."createdAt" >= NOW() - INTERVAL '7 days') * 3 + c."shareCount") DESC, COALESCE(SUM(d."amountKobo"), 0) DESC, c."createdAt" DESC`;
+        break;
+      case CampaignSortBy.ENDING_SOON:
+        orderByClause = Prisma.sql`ORDER BY CASE WHEN c.status = 'LIVE' AND c."endDate" IS NOT NULL AND c."endDate" > NOW() THEN 0 ELSE 1 END ASC, c."endDate" ASC NULLS LAST, c."createdAt" DESC`;
+        break;
+      case CampaignSortBy.URGENCY:
+        orderByClause = Prisma.sql`ORDER BY c."urgencyLevel" DESC, c."createdAt" DESC`;
+        break;
+      default:
+        orderByClause = filters.searchTerm
+          ? Prisma.sql`ORDER BY ts_rank(to_tsvector('english', coalesce(c."title", '') || ' ' || coalesce(c."tagline", '') || ' ' || coalesce(c."location", '') || ' ' || coalesce(o."organizationName", '') || ' ' || array_to_string(c."tags", ' ')), websearch_to_tsquery('english', ${filters.searchTerm})) DESC, c."createdAt" DESC`
+          : Prisma.sql`ORDER BY c."createdAt" DESC`;
+        break;
+    }
+
+    const [rows, countRows] = await Promise.all([
+      this.prisma.$queryRaw<{ id: string }[]>`
+        SELECT c.id
+        FROM "Campaign" c
+        LEFT JOIN "CampaignOrganizationDetail" o ON o."campaignId" = c.id
+        LEFT JOIN "Donation" d ON d."campaignId" = c.id AND d.status = 'SUCCESSFUL'
+        ${whereClause}
+        GROUP BY c.id, o."organizationName"
+        ${orderByClause}
+        LIMIT ${take} OFFSET ${skip}
+      `,
+      this.prisma.$queryRaw<{ count: bigint }[]>`
+        SELECT COUNT(*)::bigint AS count
+        FROM "Campaign" c
+        LEFT JOIN "CampaignOrganizationDetail" o ON o."campaignId" = c.id
+        ${whereClause}
+      `,
+    ]);
+
+    const total = Number(countRows[0]?.count ?? 0n);
     const ids = rows.map((r) => r.id);
-    if (!ids.length) return [];
+    if (!ids.length) return [[], total] as const;
 
     const campaigns = await this.prisma.campaign.findMany({
       where: { id: { in: ids } },
       select: PUBLIC_CAMPAIGN_SELECT,
     });
     const byId = new Map(campaigns.map((c) => [c.id, c]));
-    return ids.flatMap((id) => byId.get(id) ?? []);
+    return [ids.flatMap((id) => byId.get(id) ?? []), total] as const;
   }
 }
 

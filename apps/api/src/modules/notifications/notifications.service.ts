@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  Optional,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { NotificationPrefType, NotificationType, Prisma, AuditCategory } from '@prisma/client';
@@ -7,6 +14,10 @@ import { EmailJob, EmailJobType } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue/queue.constants';
 import { PrismaService } from '../../common/services/prisma.service';
 import { paginate, buildPaginatedResponse } from '../../common/utils/pagination.util';
+import {
+  buildUnsubscribeUrl,
+  verifyUnsubscribeToken,
+} from '../../common/utils/unsubscribe-token.util';
 import { UpdateNotificationPreferencesDto } from './dto/update-preferences.dto';
 import { AuditLogsService } from '../audit-logs/audit-logs.service';
 import { AUDIT_ACTIONS } from '../audit-logs/audit-log-actions.constant';
@@ -41,7 +52,54 @@ export class NotificationsService {
     @InjectQueue(QUEUE_NAMES.EMAIL) private readonly emailQueue: Queue<EmailJob>,
     private readonly prisma: PrismaService,
     private readonly auditLogs: AuditLogsService,
+    @Optional() private readonly config?: ConfigService,
   ) {}
+
+  private get unsubscribeSecret(): string {
+    return (
+      this.config?.get<string>('JWT_SECRET') ??
+      this.config?.get<string>('ENCRYPTION_KEY') ??
+      'infaq-unsubscribe-fallback-secret'
+    );
+  }
+
+  private get apiUrl(): string {
+    return (
+      this.config?.get<string>('API_URL') ??
+      this.config?.get<string>('APP_URL') ??
+      'https://api.infaq.ng'
+    );
+  }
+
+  buildUnsubscribeUrl(email: string): string {
+    return buildUnsubscribeUrl(this.apiUrl, email, this.unsubscribeSecret);
+  }
+
+  async unsubscribeByToken(token: string): Promise<{ email: string; unsubscribed: boolean }> {
+    const email = verifyUnsubscribeToken(token, this.unsubscribeSecret);
+    if (!email) {
+      throw new BadRequestException('Invalid or expired unsubscribe link');
+    }
+
+    await this.prisma.emailSuppression.upsert({
+      where: { email },
+      create: { email, reason: 'UNSUBSCRIBED' },
+      update: { reason: 'UNSUBSCRIBED' },
+    });
+
+    return { email, unsubscribed: true };
+  }
+
+  async getSuppressedEmailSet(emails?: string[]): Promise<Set<string>> {
+    const rows =
+      (await this.prisma.emailSuppression?.findMany?.({
+        ...(emails?.length
+          ? { where: { email: { in: emails.map((e) => e.trim().toLowerCase()) } } }
+          : {}),
+        select: { email: true },
+      })) ?? [];
+    return new Set(rows.map((r) => r.email.trim().toLowerCase()));
+  }
 
   // ── Email (queue) ─────────────────────────────────────────────────────────
 

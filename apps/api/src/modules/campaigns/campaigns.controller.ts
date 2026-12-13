@@ -20,7 +20,7 @@ import {
   ApiNoContentResponse,
   ApiQuery,
 } from '@nestjs/swagger';
-import { CauseType, GivingType } from '@prisma/client';
+import { CampaignStatus, CauseType, GivingType, RecipientType } from '@prisma/client';
 import { CampaignSortBy } from './dto/query-campaigns.dto';
 import { Throttle } from '@nestjs/throttler';
 
@@ -50,8 +50,18 @@ export class CampaignsController {
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 12 })
   @ApiQuery({ name: 'sort', required: false, enum: CampaignSortBy, example: CampaignSortBy.RECENT })
+  @ApiQuery({ name: 'q', required: false, type: String })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: [CampaignStatus.LIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED],
+  })
   @ApiQuery({ name: 'causeType', required: false, enum: CauseType })
   @ApiQuery({ name: 'givingType', required: false, enum: GivingType })
+  @ApiQuery({ name: 'recipientType', required: false, enum: RecipientType })
+  @ApiQuery({ name: 'isFeatured', required: false, type: Boolean })
+  @ApiQuery({ name: 'isZakatEligible', required: false, type: Boolean })
   @ApiQuery({ name: 'isRamadan', required: false, type: Boolean })
   @ApiQuery({ name: 'tag', required: false, type: String })
   @ApiOkResponse({
@@ -169,13 +179,14 @@ export class CampaignsController {
 
   @Public()
   @Post('campaigns/:id/share')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Increment share counter for a campaign' })
+  @ApiOperation({ summary: 'Increment share counter for a campaign (deduplicated per IP/hour)' })
   @ApiOkResponse({
     schema: { example: { success: true, data: { shares: 42 } } },
   })
-  recordShare(@Param('id') id: string) {
-    return this.campaignsService.recordShare(id);
+  recordShare(@Param('id') id: string, @ClientInfo() clientInfo?: ClientInfo) {
+    return this.campaignsService.recordShare(id, clientInfo?.ipAddress);
   }
 
   @Public()

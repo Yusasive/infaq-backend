@@ -8,11 +8,17 @@ import { SESClient, SendRawEmailCommand } from '@aws-sdk/client-ses';
 import { ConfigService } from '@nestjs/config';
 import { EmailJob, EmailJobType, UserRole } from '@infaq/types';
 import { QUEUE_NAMES } from '../queue.constants';
+import { sanitizeHtml } from '../../../common/utils/sanitize.util';
 import { DlqJob } from './dlq.processor';
 
 type TemplateResult = { subject: string; html: string };
 
-@Processor(QUEUE_NAMES.EMAIL)
+// Concurrency + rate limiter keeps bulk blasts (AdminMessages, completion emails)
+// smoothly inside AWS SES per-second sending quotas and prevents ThrottlingException bursts.
+@Processor(QUEUE_NAMES.EMAIL, {
+  concurrency: 5,
+  limiter: { max: 10, duration: 1000 },
+})
 export class EmailProcessor extends WorkerHost {
   private readonly logger = new Logger(EmailProcessor.name);
   private readonly transporter: nodemailer.Transporter;
@@ -83,11 +89,22 @@ export class EmailProcessor extends WorkerHost {
 
     try {
       const { subject, html } = this.renderTemplate(type, payload);
+      const rawUnsubscribeUrl =
+        typeof payload.unsubscribeUrl === 'string' && payload.unsubscribeUrl.startsWith('http')
+          ? payload.unsubscribeUrl
+          : undefined;
+
       await this.transporter.sendMail({
         from: this.from,
         to,
         subject,
         html,
+        ...(rawUnsubscribeUrl && {
+          headers: {
+            'List-Unsubscribe': `<${rawUnsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          },
+        }),
         attachments: this.logoBuffer
           ? [{ filename: 'infaq-logo.png', content: this.logoBuffer, cid: 'infaq-logo' }]
           : [],
@@ -724,18 +741,72 @@ export class EmailProcessor extends WorkerHost {
           }),
         };
 
-      case EmailJobType.ADMIN_MESSAGE:
+      case EmailJobType.ADMIN_MESSAGE: {
+        const isHtml = payload.isHtml === true;
+        const paragraphs = isHtml
+          ? [sanitizeHtml(String(payload.body ?? ''))]
+          : p.body
+              .split(/\n{2,}/)
+              .map((para) => para.trim().replace(/\n/g, '<br/>'))
+              .filter(Boolean);
+        const cta = p.ctaLabel && p.ctaUrl ? { label: p.ctaLabel, url: p.ctaUrl } : undefined;
+        const unsubscribeNote = p.unsubscribeUrl
+          ? `This message was sent to you by the infaq.ng team. <a href="${p.unsubscribeUrl}" style="color:inherit;text-decoration:underline;">Manage email preferences</a>.`
+          : `This message was sent to you by the infaq.ng team.`;
+
         return {
           subject: p.subject,
           html: this.buildEmail({
             heading: p.subject,
             greeting: p.name ? `As-salamu Alaykum, ${p.name}.` : 'As-salamu Alaykum,',
-            // Body is plain text (already HTML-escaped above); blank lines separate paragraphs.
-            paragraphs: p.body
-              .split(/\n{2,}/)
-              .map((para) => para.trim().replace(/\n/g, '<br/>'))
-              .filter(Boolean),
-            note: `This message was sent to you by the infaq.ng team.`,
+            paragraphs,
+            cta,
+            note: unsubscribeNote,
+          }),
+        };
+      }
+
+      case EmailJobType.CAMPAIGN_COMPLETED_DONOR:
+        return {
+          subject: `Thank you! "${p.campaignTitle}" has completed on infaq.ng`,
+          html: this.buildEmail({
+            heading: 'A Campaign You Supported Has Completed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Alhamdulillah! The campaign <strong>${p.campaignTitle}</strong> that you generously supported has now completed. May Allah reward you abundantly for your contribution.`,
+              `You can visit the campaign page anytime to see final totals and impact updates from the organizer.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Total Raised', value: p.totalRaised },
+              { label: 'Funding Goal', value: p.goalAmount },
+              { label: 'Total Supporters', value: p.donorCount },
+            ],
+            cta: { label: 'View Campaign & Impact', url: p.campaignUrl },
+            note: p.unsubscribeUrl
+              ? `You received this because you donated to this campaign on infaq.ng. <a href="${p.unsubscribeUrl}" style="color:inherit;text-decoration:underline;">Manage email preferences</a>.`
+              : `You received this because you donated to this campaign on infaq.ng.`,
+          }),
+        };
+
+      case EmailJobType.CAMPAIGN_COMPLETED_CAMPAIGNER:
+        return {
+          subject: `Your campaign "${p.campaignTitle}" has completed — infaq.ng`,
+          html: this.buildEmail({
+            heading: 'Your Campaign Has Completed',
+            greeting: `As-salamu Alaykum, ${p.name}.`,
+            paragraphs: [
+              `Your campaign <strong>${p.campaignTitle}</strong> has transitioned to <strong>COMPLETED</strong> and is no longer accepting new donations.`,
+              `Thank you for fundraising with infaq.ng. You can review your final balance, request payouts, and share a closing thank-you update with your supporters from your dashboard.`,
+            ],
+            infoRows: [
+              { label: 'Campaign', value: p.campaignTitle },
+              { label: 'Total Raised', value: p.totalRaised },
+              { label: 'Funding Goal', value: p.goalAmount },
+              { label: 'Total Supporters', value: p.donorCount },
+            ],
+            cta: { label: 'Open Campaigner Dashboard', url: p.dashboardUrl },
+            note: 'Need to extend your campaign deadline? Contact an administrator for assistance.',
           }),
         };
 
