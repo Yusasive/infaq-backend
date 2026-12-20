@@ -325,6 +325,7 @@ export class CampaignsService {
       coverImages: dto.coverImages,
       isRamadan: dto.isRamadan ?? false,
       tags: normalizeTags(dto.tags),
+      donationAccountDisplayName: dto.donationAccountDisplayName,
       createdById: userId,
       source,
     };
@@ -546,6 +547,9 @@ export class CampaignsService {
     if (dto.coverImages !== undefined) data.coverImages = dto.coverImages;
     if (dto.isRamadan !== undefined) data.isRamadan = dto.isRamadan;
     if (dto.tags !== undefined) data.tags = normalizeTags(dto.tags);
+    // Only takes effect on the next donation-account provision (normally at approval).
+    if (dto.donationAccountDisplayName !== undefined)
+      data.donationAccountDisplayName = dto.donationAccountDisplayName;
 
     return data;
   }
@@ -957,7 +961,11 @@ export class CampaignsService {
     // donations are counted individually since there's nothing to dedupe them by.
     // Manual admin adjustments (PaymentGateway.MANUAL) count toward a campaign's own total but
     // are excluded here — they aren't real money collected by the platform through Paystack.
-    const [totalRaised, activeCampaigns, emailDonors, anonymousDonations] =
+    // totalCampaigns is the cumulative "campaigns supported" figure the public UI shows. It
+    // must not be the LIVE-only count: that one shrinks every time a campaign completes or is
+    // paused, so the headline number stalled (and even dropped) as campaigns finished.
+    // verifiedAt catches campaigns that went live once and were later ARCHIVED.
+    const [totalRaised, activeCampaigns, totalCampaigns, emailDonors, anonymousDonations] =
       await this.prisma.$transaction([
         this.prisma.donation.aggregate({
           where: { status: 'SUCCESSFUL', paymentGateway: 'PAYSTACK' },
@@ -965,6 +973,12 @@ export class CampaignsService {
         }),
         this.prisma.campaign.count({
           where: { status: CampaignStatus.LIVE, deletedAt: null },
+        }),
+        this.prisma.campaign.count({
+          where: {
+            deletedAt: null,
+            OR: [{ status: { in: PUBLIC_STATUSES } }, { verifiedAt: { not: null } }],
+          },
         }),
         this.prisma.donation.groupBy({
           by: ['donorEmail'],
@@ -979,6 +993,7 @@ export class CampaignsService {
     const stats = {
       totalRaisedKobo: (totalRaised._sum.amountKobo ?? 0n).toString(),
       activeCampaigns,
+      totalCampaigns,
       donorCount: emailDonors.length + anonymousDonations,
     };
 
