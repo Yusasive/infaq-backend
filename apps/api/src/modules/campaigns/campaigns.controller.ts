@@ -196,7 +196,12 @@ export class CampaignsController {
     schema: {
       example: {
         success: true,
-        data: { activeCampaigns: 10, donorCount: 250, totalRaisedKobo: 1500000000 },
+        data: {
+          activeCampaigns: 10,
+          totalCampaigns: 32,
+          donorCount: 250,
+          totalRaisedKobo: 1500000000,
+        },
       },
     },
   })

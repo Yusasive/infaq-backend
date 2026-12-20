@@ -16,9 +16,10 @@ import {
   IsDefined,
   ValidateIf,
   ValidateNested,
+  Matches,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   CauseType,
   GivingType,
@@ -196,4 +197,25 @@ export class CreateCampaignDto {
   @IsString({ each: true })
   @MaxLength(40, { each: true })
   tags?: string[];
+
+  @ApiPropertyOptional({
+    example: 'Ahmed Future Fund',
+    description:
+      'Name the campaigner wants on the donation bank account donors transfer to. ' +
+      'Used when the account is provisioned at approval; falls back to the campaign title when empty.',
+    minLength: 3,
+    maxLength: 40,
+  })
+  // Blank -> null so clearing the field on edit reverts to the title fallback.
+  @IsOptional()
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') || null : value,
+  )
+  @IsString()
+  @MinLength(3)
+  @MaxLength(40)
+  @Matches(/^[A-Za-z0-9 .,'&-]+$/, {
+    message: "donationAccountDisplayName may only contain letters, numbers, spaces and . , ' & -",
+  })
+  donationAccountDisplayName?: string | null;
 }
